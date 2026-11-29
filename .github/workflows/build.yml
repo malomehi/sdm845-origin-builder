@@ -971,7 +971,7 @@ jobs:
 
       - name: Upload build log (even on failure)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log-${{ matrix.device }}-${{ env.ROOT }}
           path: |
@@ -1029,7 +1029,7 @@ jobs:
           fi
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sdm845-${{ matrix.device }}-${{ env.ROOT }}
           path: dist/*
@@ -1052,7 +1052,7 @@ jobs:
       LINEAGE_VERSION: ${{ needs.check.outputs.lineage }}
       ANDROID_VERSION: ${{ needs.check.outputs.android }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: sdm845-*-bakasu
           merge-multiple: true
@@ -1085,7 +1085,7 @@ jobs:
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Download matching BakaSU manager artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: Manager-release
           repository: Baka-SU/BakaSU
