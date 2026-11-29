@@ -674,6 +674,9 @@ jobs:
               sed 's#kernel/cgroup/cgroup\.c#kernel/cgroup.c#g' "$f" > "$a"
               if ! cmp -s "$f" "$a" && patch -p1 --fuzz=5 -t --dry-run < "$a" >/dev/null 2>&1; then
                 patch -p1 --fuzz=5 -t < "$a" >/dev/null && echo "-- Droidspaces: applied ${desc} (4.9 path)"
+              elif patch -p1 --fuzz=5 -t -R --dry-run < "$f" >/dev/null 2>&1 \
+                   || { ! cmp -s "$f" "$a" && patch -p1 --fuzz=5 -t -R --dry-run < "$a" >/dev/null 2>&1; }; then
+                echo "-- Droidspaces: ${desc} already present"
               else
                 echo "::warning::Droidspaces: ${desc} does not apply on this kernel — skipped (configs still enabled)"
               fi
@@ -766,7 +769,7 @@ jobs:
           PY
           fi
 
-          ########## 5) Optimizations (low risk, missing from the Coconutat config) ##########
+          ########## 5) Optimizations (retain fallbacks for older kernel branches) ##########
           echo "== Optimizations =="
           # 5a) vm.swappiness up to 200 (4.9 caps it at 100). The reclaim math already uses
           #     file_prio = 200 - anon_prio, so 200 is valid: it lets userspace prefer swapping
