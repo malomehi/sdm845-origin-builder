@@ -194,6 +194,12 @@ There is no scheduled build.
 
 A manual BakaSU run with `publish` enabled for a LineageOS version that is already released **replaces** that release (useful to pick up kernel updates). OriginSU runs do not publish or replace a release.
 
+### Pre-commit checks
+
+Install the hooks locally with `pipx install pre-commit`, then run `pre-commit install` from the repository root. Hooks will run automatically before each commit; run `pre-commit run --all-files` to check the whole repository. After enabling the pre-commit.ci GitHub App for the repository, its check will run on pull requests.
+
+The secret scanner uses `.secrets.baseline` for reviewed findings. Investigate new findings and only baseline them after confirming they are not credentials.
+
 ---
 
 ## 🚀 Using This Repository (forks)
