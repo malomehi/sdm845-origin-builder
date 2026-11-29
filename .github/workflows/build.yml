@@ -661,21 +661,35 @@ jobs:
           # only since 4.15. On this 4.9 tree the very same function (cgroup_add_file) and the
           # symbols the hunk uses (CGRP_ROOT_NOPREFIX, CFTYPE_NO_PREFIX, kernfs_create_link) live
           # in kernel/cgroup.c. So: try the patch as-is (works on newer trees), and if it does
-          # not apply, retry with the path rewritten to the 4.9 location. Verified to apply
-          # cleanly on Coconutat 4.9. '-t' keeps patch non-interactive (never prompts).
+          # not apply, retry with the path rewritten to the 4.9 location. The cgroup fix is
+          # detected in cgroup_add_file before patching and uses zero fuzz so changed context
+          # cannot place it in the wrong function. '-t' keeps patch non-interactive (never prompts).
           apply_ds_patch() {
-            local url="$1" desc="$2" f a
+            local url="$1" desc="$2" f a path cgroup_add_file fuzz=5
+            if [ "$desc" = "cgroup prefix fix" ]; then
+              fuzz=0
+              for path in kernel/cgroup.c kernel/cgroup/cgroup.c; do
+                if [ -f "$path" ]; then
+                  cgroup_add_file="$(sed -n '/^static int cgroup_add_file(/,/^}/p' "$path")"
+                  if [[ "$cgroup_add_file" == *CGRP_ROOT_NOPREFIX* \
+                     && "$cgroup_add_file" == *"kernfs_create_link(cgrp->kn, name, kn);"* ]]; then
+                    echo "-- Droidspaces: ${desc} already present in ${path}"
+                    return 0
+                  fi
+                fi
+              done
+            fi
             f="$(mktemp)"; a="$(mktemp)"
             wget -qO "$f" "$url" || { echo "::warning::Droidspaces: could not download ${desc}"; rm -f "$f" "$a"; return 0; }
-            if patch -p1 --fuzz=5 -t --dry-run < "$f" >/dev/null 2>&1; then
-              patch -p1 --fuzz=5 -t < "$f" >/dev/null && echo "-- Droidspaces: applied ${desc}"
+            if patch -p1 --fuzz="$fuzz" -t --dry-run < "$f" >/dev/null 2>&1; then
+              patch -p1 --fuzz="$fuzz" -t < "$f" >/dev/null && echo "-- Droidspaces: applied ${desc}"
             else
               # 4.9 fallback: kernel/cgroup/cgroup.c -> kernel/cgroup.c
               sed 's#kernel/cgroup/cgroup\.c#kernel/cgroup.c#g' "$f" > "$a"
-              if ! cmp -s "$f" "$a" && patch -p1 --fuzz=5 -t --dry-run < "$a" >/dev/null 2>&1; then
-                patch -p1 --fuzz=5 -t < "$a" >/dev/null && echo "-- Droidspaces: applied ${desc} (4.9 path)"
-              elif patch -p1 --fuzz=5 -t -R --dry-run < "$f" >/dev/null 2>&1 \
-                   || { ! cmp -s "$f" "$a" && patch -p1 --fuzz=5 -t -R --dry-run < "$a" >/dev/null 2>&1; }; then
+              if ! cmp -s "$f" "$a" && patch -p1 --fuzz="$fuzz" -t --dry-run < "$a" >/dev/null 2>&1; then
+                patch -p1 --fuzz="$fuzz" -t < "$a" >/dev/null && echo "-- Droidspaces: applied ${desc} (4.9 path)"
+              elif patch -p1 --fuzz="$fuzz" -t -R --dry-run < "$f" >/dev/null 2>&1 \
+                   || { ! cmp -s "$f" "$a" && patch -p1 --fuzz="$fuzz" -t -R --dry-run < "$a" >/dev/null 2>&1; }; then
                 echo "-- Droidspaces: ${desc} already present"
               else
                 echo "::warning::Droidspaces: ${desc} does not apply on this kernel — skipped (configs still enabled)"
