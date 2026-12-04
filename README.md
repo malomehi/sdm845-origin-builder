@@ -102,11 +102,17 @@ sdm845-<codename>-LOS<lineage>-BakaSU-susfs-<date>.zip
 sdm845-<codename>-LOS<lineage>-OriginSU-<version>-susfs-<date>.zip
 ```
 
-For example `sdm845-dipper-LOS22.2-BakaSU-susfs-20261115.zip` for the Mi 8. BakaSU zips and configs are available in both the GitHub Release and workflow run's **Artifacts** section; the matching `arm64-v8a` BakaSU manager APK is attached to the GitHub Release. OriginSU zips and configs are available only from the workflow run's artifacts; its manager APK is not included. Only the **SuSFS** variant is built: the Coconutat tree has its KernelSU hooks written for SuSFS.
+For example `sdm845-dipper-LOS22.2-BakaSU-susfs-20261115.zip` for the Mi 8. BakaSU zips, configs, build metadata and checksums are available in both the GitHub Release and workflow run's **Artifacts** section; the matching `arm64-v8a` BakaSU manager APK is attached to the GitHub Release and included in its `SHA256SUMS`. OriginSU zips, configs, metadata and checksums are available only from the workflow run's artifacts; its manager APK is not included. Only the **SuSFS** variant is built: the Coconutat tree has its KernelSU hooks written for SuSFS.
+
+After downloading the files listed in `SHA256SUMS` into the same directory, verify them with:
+
+```sh
+sha256sum -c SHA256SUMS
+```
 
 ### Getting a BakaSU build
 
-Run **Build Xiaomi SDM845 Kernels with BakaSU or OriginSU** from the Actions tab with `root` set to `bakasu` (the default). Download the `sdm845-dipper-bakasu` artifact for the kernel zip and build config, or get those plus the matching `arm64-v8a` BakaSU manager APK from the `bakasu-los<lineage>` GitHub Release. The APK is built from the same BakaSU commit as the kernel. Back up `boot`, then flash the zip in recovery or with `adb sideload`. NoMount is built into the kernel, but BakaSU manager control of its driver has not been verified here.
+Run **Build Xiaomi SDM845 Kernels with BakaSU or OriginSU** from the Actions tab with `root` set to `bakasu` (the default). Download the `sdm845-dipper-bakasu` artifact for the kernel zip, build config, `build-info-dipper.json` and checksums, or get those plus the matching `arm64-v8a` BakaSU manager APK from the `bakasu-los<lineage>` GitHub Release. The manifest records source commits, downloaded toolchain hash/version, selected SuSFS versions and config hash. The APK is built from the same BakaSU commit as the kernel. Back up `boot`, then flash the zip in recovery or with `adb sideload`. NoMount is built into the kernel, but BakaSU manager control of its driver has not been verified here.
 
 ---
 
@@ -183,7 +189,8 @@ check  ──►  build (dipper)  ──►  release (BakaSU only)
    - Installs the selected root solution: BakaSU by default, or OriginSU at the exact selected tag with its 4.9 compatibility fixes.
    - Applies the selected SuSFS version and enables the shared features (Baseband Guard, NoMount, Droidspaces, TCP BBR + `fq` as default) and [optimizations](#-optimizations) for either root solution. The NoMount API compatibility check applies to OriginSU.
    - Packages like Coconutat: osm0sis AnyKernel3 + the tree's own `tools/AnyKernel3_sh/anykernel.sh`, with both `Image.gz` and `Image.gz-dtb`. AnyKernel3 flashes `Image.gz` and **keeps the DTB of your ROM's `boot.img`**. The zip is guarded to install on the Mi 8 (`dipper`) only.
-3. **release** (BakaSU only) — finds the successful BakaSU manager workflow run for the exact BakaSU commit used in the kernel, verifies the arm64-v8a APK version code matches the kernel driver's version code, then publishes/replaces `bakasu-los<lineage>` with the kernel zip, config and matching manager APK. OriginSU builds remain downloadable from the Actions run artifacts.
+   - Writes `build-info-dipper.json` with kernel/root/module/packaging revisions, toolchain hash/version, config hash and build options, then generates `SHA256SUMS` for the run artifacts.
+3. **release** (BakaSU only) — finds the successful BakaSU manager workflow run for the exact BakaSU commit used in the kernel, verifies the arm64-v8a APK version code matches the kernel driver's version code, regenerates checksums including the APK, then publishes/replaces `bakasu-los<lineage>` with the kernel zip, config, build manifest, checksums and matching manager APK. OriginSU builds remain downloadable from the Actions run artifacts.
 
 ### Schedule
 

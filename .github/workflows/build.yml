@@ -262,18 +262,21 @@ jobs:
         id: kernel
         run: |
           git clone --depth=1 -b "$KERNEL_BRANCH" "https://github.com/${KERNEL_REPO}.git" "$KERNEL_DIR"
-          KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse --short HEAD)
+          KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse HEAD)
           echo "KERNEL_COMMIT=$KERNEL_COMMIT" >> "$GITHUB_ENV"
-          echo "commit=$(git -C "$KERNEL_DIR" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "commit=$KERNEL_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Download AOSP Clang r547379
         run: |
           mkdir -p "$HOME/clang"
           curl -fL --retry 5 --retry-all-errors -o /tmp/clang.tar.gz "$CLANG_URL"
           tar -C "$HOME/clang" -xzf /tmp/clang.tar.gz
+          echo "CLANG_ARCHIVE_SHA256=$(sha256sum /tmp/clang.tar.gz | cut -d' ' -f1)" >> "$GITHUB_ENV"
           rm -f /tmp/clang.tar.gz
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
-          "$HOME/clang/bin/clang" --version | head -n1
+          CLANG_VERSION=$("$HOME/clang/bin/clang" --version | head -n1)
+          echo "$CLANG_VERSION"
+          echo "CLANG_VERSION=$CLANG_VERSION" >> "$GITHUB_ENV"
 
       - name: Prepare ccache directory
         run: mkdir -p "$CCACHE_DIR"
@@ -642,6 +645,8 @@ jobs:
           BBG_SETUP_URI="https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh"
           curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$BBG_SETUP_URI" | bash \
             || { echo "::error::Baseband Guard setup failed"; exit 1; }
+          BBG_COMMIT=$(git -C Baseband-guard rev-parse HEAD)
+          echo "BBG_COMMIT=$BBG_COMMIT" >> "$GITHUB_ENV"
           ./scripts/config --file out/.config -e BBG
           sed -i 's|^REPO_LINK :=.*|REPO_LINK := https://github.com/vc-teahouse/Baseband-guard|' Baseband-guard/Makefile
 
@@ -668,6 +673,9 @@ jobs:
           NOMOUNT_SETUP_BRANCH="v2.3.0-720"
           curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$NOMOUNT_SETUP_URI" | bash -s "$NOMOUNT_SETUP_BRANCH" \
             || { echo "::error::NoMount setup failed"; exit 1; }
+          NOMOUNT_COMMIT=$(git -C NoMount rev-parse HEAD)
+          echo "NOMOUNT_REF=$NOMOUNT_SETUP_BRANCH" >> "$GITHUB_ENV"
+          echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT" >> "$GITHUB_ENV"
           ./scripts/config --file out/.config -e NOMOUNT
           if [ "$ROOT" = "originsu" ]; then
             # OriginSU v4.3.0 requires NoMount driver API >= 22; v2.3.0 reports API 23.
@@ -681,6 +689,8 @@ jobs:
           echo "== Droidspaces =="
           DROIDSPACES_XT_QTAGUID="https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/non-GKI/01.fix_kernel_panic_in_xt_qtaguid.patch"
           DROIDSPACES_CGROUP="https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/non-GKI/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch"
+          DROIDSPACES_XT_QTAGUID_SHA256=""
+          DROIDSPACES_CGROUP_SHA256=""
           # Droidspaces only ships non-GKI patches for kernel/cgroup/cgroup.c, which exists
           # only since 4.15. On this 4.9 tree the very same function (cgroup_add_file) and the
           # symbols the hunk uses (CGRP_ROOT_NOPREFIX, CFTYPE_NO_PREFIX, kernfs_create_link) live
@@ -689,7 +699,7 @@ jobs:
           # detected in cgroup_add_file before patching and uses zero fuzz so changed context
           # cannot place it in the wrong function. '-t' keeps patch non-interactive (never prompts).
           apply_ds_patch() {
-            local url="$1" desc="$2" f a path cgroup_add_file fuzz=5
+            local url="$1" desc="$2" f a path cgroup_add_file patch_sha fuzz=5
             if [ "$desc" = "cgroup prefix fix" ]; then
               fuzz=0
               for path in kernel/cgroup.c kernel/cgroup/cgroup.c; do
@@ -705,6 +715,11 @@ jobs:
             fi
             f="$(mktemp)"; a="$(mktemp)"
             wget -qO "$f" "$url" || { echo "::warning::Droidspaces: could not download ${desc}"; rm -f "$f" "$a"; return 0; }
+            patch_sha=$(sha256sum "$f" | cut -d' ' -f1)
+            case "$desc" in
+              "xt_qtaguid panic fix") DROIDSPACES_XT_QTAGUID_SHA256=$patch_sha;;
+              "cgroup prefix fix") DROIDSPACES_CGROUP_SHA256=$patch_sha;;
+            esac
             if patch -p1 --fuzz="$fuzz" -t --dry-run < "$f" >/dev/null 2>&1; then
               patch -p1 --fuzz="$fuzz" -t < "$f" >/dev/null && echo "-- Droidspaces: applied ${desc}"
             else
@@ -723,6 +738,10 @@ jobs:
           }
           [ -f "net/netfilter/xt_qtaguid.c" ] && apply_ds_patch "$DROIDSPACES_XT_QTAGUID" "xt_qtaguid panic fix"
           apply_ds_patch "$DROIDSPACES_CGROUP" "cgroup prefix fix"
+          echo "DROIDSPACES_XT_QTAGUID_URL=$DROIDSPACES_XT_QTAGUID" >> "$GITHUB_ENV"
+          echo "DROIDSPACES_XT_QTAGUID_SHA256=$DROIDSPACES_XT_QTAGUID_SHA256" >> "$GITHUB_ENV"
+          echo "DROIDSPACES_CGROUP_URL=$DROIDSPACES_CGROUP" >> "$GITHUB_ENV"
+          echo "DROIDSPACES_CGROUP_SHA256=$DROIDSPACES_CGROUP_SHA256" >> "$GITHUB_ENV"
 
           ########## 4) TCP BBR + fq as default qdisc ##########
           # On 4.9, BBR has no internal pacing (added in 4.13): tcp_bbr.c says it *must* run on
@@ -1027,6 +1046,7 @@ jobs:
           # already in the ROM's boot.img. Flashing our Image.gz-dtb instead replaced
           # that DTB, and the bootloader dropped to fastboot.
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3 AnyKernel3
+          ANYKERNEL3_COMMIT=$(git -C AnyKernel3 rev-parse HEAD)
           rm -rf AnyKernel3/.git AnyKernel3/.github
           cp "$KERNEL_DIR/out/arch/arm64/boot/Image.gz"     AnyKernel3/Image.gz
           cp "$KERNEL_DIR/out/arch/arm64/boot/Image.gz-dtb" AnyKernel3/Image.gz-dtb
@@ -1060,14 +1080,127 @@ jobs:
           echo "KERNEL_COMMIT=$KERNEL_COMMIT" > dist/info-${DEVICE}.txt
           echo "KERNEL_RELEASE=$KREL" >> dist/info-${DEVICE}.txt
           echo "SUSFS_TREE_VERSION=$SUSFS_TREE_VERSION" >> dist/info-${DEVICE}.txt
-          echo "SUSFS_VERSION=$(grep -m1 SUSFS_VERSION "$KERNEL_DIR/include/linux/susfs.h" | cut -d'"' -f2)" >> dist/info-${DEVICE}.txt
+          FINAL_SUSFS_VERSION=$(grep -m1 SUSFS_VERSION "$KERNEL_DIR/include/linux/susfs.h" | cut -d'"' -f2)
+          [ -n "$FINAL_SUSFS_VERSION" ] \
+            || { echo "::error::Could not determine the final SuSFS version."; exit 1; }
+          echo "SUSFS_VERSION=$FINAL_SUSFS_VERSION" >> dist/info-${DEVICE}.txt
           if [ "$ROOT" = "bakasu" ]; then
             BAKASU_VERSION_CODE=$(sed -nE 's/^-- BakaSU version code: ([0-9]+)$/\1/p' "$KERNEL_DIR/build.log" | tail -n 1)
             [[ "$BAKASU_VERSION_CODE" =~ ^[0-9]+$ ]] \
               || { echo "::error::Could not determine BakaSU driver version code from the kernel build log."; exit 1; }
             echo "BAKASU_COMMIT=$BAKASU_COMMIT" >> dist/info-${DEVICE}.txt
             echo "BAKASU_VERSION_CODE=$BAKASU_VERSION_CODE" >> dist/info-${DEVICE}.txt
+            ROOT_REPOSITORY=Baka-SU/BakaSU
+            ROOT_REF=main
+            ROOT_COMMIT=$BAKASU_COMMIT
+          else
+            ROOT_REPOSITORY=KazeSU/KazeSU
+            ROOT_REF=$ORIGINSU_TAG
+            ROOT_COMMIT=$(git -C "$KERNEL_DIR/KernelSU" rev-parse HEAD)
+            echo "ORIGINSU_TAG=$ORIGINSU_TAG" >> dist/info-${DEVICE}.txt
           fi
+          echo "ROOT_REPOSITORY=$ROOT_REPOSITORY" >> dist/info-${DEVICE}.txt
+          echo "ROOT_REF=$ROOT_REF" >> dist/info-${DEVICE}.txt
+          echo "ROOT_COMMIT=$ROOT_COMMIT" >> dist/info-${DEVICE}.txt
+
+          CONFIG_SHA256=$(sha256sum "dist/config-${DEVICE}.txt" | cut -d' ' -f1)
+          BUILD_TIME_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          export ROOT_REPOSITORY ROOT_REF ROOT_COMMIT FINAL_SUSFS_VERSION CONFIG_SHA256 BUILD_TIME_UTC KREL ANYKERNEL3_COMMIT
+          export ZIP BAKASU_VERSION_CODE
+          python3 - <<'PY'
+          import json
+          import os
+
+          metadata = {
+              "schema_version": 1,
+              "build_time_utc": os.environ["BUILD_TIME_UTC"],
+              "workflow_run": (
+                  f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'
+                  f'/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
+              ),
+              "device": os.environ["DEVICE"],
+              "lineage": {
+                  "version": os.environ["LINEAGE_VERSION"],
+                  "android_version": os.environ["ANDROID_VERSION"],
+              },
+              "kernel": {
+                  "repository": os.environ["KERNEL_REPO"],
+                  "branch": os.environ["KERNEL_BRANCH"],
+                  "commit": os.environ["KERNEL_COMMIT"],
+                  "release": os.environ["KREL"],
+              },
+              "root_solution": {
+                  "name": os.environ["ROOT"],
+                  "repository": os.environ["ROOT_REPOSITORY"],
+                  "ref": os.environ["ROOT_REF"],
+                  "commit": os.environ["ROOT_COMMIT"],
+                  "bakasu_driver_version_code": (
+                      int(os.environ["BAKASU_VERSION_CODE"])
+                      if os.environ.get("BAKASU_VERSION_CODE")
+                      else None
+                  ),
+              },
+              "toolchain": {
+                  "clang_url": os.environ["CLANG_URL"],
+                  "clang_version": os.environ["CLANG_VERSION"],
+                  "clang_archive_sha256": os.environ["CLANG_ARCHIVE_SHA256"],
+              },
+              "dependencies": {
+                  "baseband_guard": {
+                      "repository": "vc-teahouse/Baseband-guard",
+                      "commit": os.environ["BBG_COMMIT"],
+                  },
+                  "nomount": {
+                      "repository": "maxsteeel/nomount",
+                      "ref": os.environ["NOMOUNT_REF"],
+                      "commit": os.environ["NOMOUNT_COMMIT"],
+                  },
+                  "droidspaces_patches": [
+                      {
+                          "name": "xt_qtaguid panic fix",
+                          "url": os.environ["DROIDSPACES_XT_QTAGUID_URL"],
+                          "sha256": os.environ.get("DROIDSPACES_XT_QTAGUID_SHA256") or None,
+                      },
+                      {
+                          "name": "cgroup prefix fix",
+                          "url": os.environ["DROIDSPACES_CGROUP_URL"],
+                          "sha256": os.environ.get("DROIDSPACES_CGROUP_SHA256") or None,
+                      },
+                  ],
+                  "anykernel3": {
+                      "repository": "osm0sis/AnyKernel3",
+                      "commit": os.environ["ANYKERNEL3_COMMIT"],
+                  },
+              },
+              "susfs": {
+                  "mode": os.environ["SUSFS"],
+                  "tree_version": os.environ["SUSFS_TREE_VERSION"],
+                  "built_version": os.environ["FINAL_SUSFS_VERSION"],
+                  "pinned_port_commit": (
+                      os.environ.get("SUSFS_PORT_REF") if os.environ["SUSFS"] == "v2.4.0" else None
+                  ),
+              },
+              "configuration": {
+                  "kpm_enabled": os.environ["KPM"] == "true",
+                  "sha256": os.environ["CONFIG_SHA256"],
+              },
+              "artifacts": {
+                  "kernel_zip": os.environ["ZIP"],
+                  "kernel_config": f'config-{os.environ["DEVICE"]}.txt',
+              },
+          }
+
+          with open(f'dist/build-info-{os.environ["DEVICE"]}.json', "w") as metadata_file:
+              json.dump(metadata, metadata_file, indent=2, sort_keys=True)
+              metadata_file.write("\n")
+          PY
+
+          (
+            cd dist
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
+              | sort -z \
+              | xargs -0 sha256sum > SHA256SUMS
+          )
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -1157,6 +1290,12 @@ jobs:
           cp -- "$MANAGER_APK" "dist/BakaSU-manager-${BAKASU_COMMIT:0:12}-${name}"
           echo "Added the arm64-v8a manager APK for BakaSU commit $BAKASU_COMMIT"
 
+          rm -f dist/SHA256SUMS
+          (
+            cd dist
+            sha256sum -- *.zip config-*.txt build-info-*.json *.apk > SHA256SUMS
+          )
+
       - name: Write release notes
         run: |
           source "$(ls dist/info-*.txt | head -1)"
@@ -1183,6 +1322,8 @@ jobs:
           | BakaSU driver version code | \`${BAKASU_VERSION_CODE}\` (verified against the arm64-v8a manager APK) |
           | Kernel version | \`${KERNEL_RELEASE}\` |
           | SuSFS | \`${SUSFS_VERSION}\` (inline hook; selected Coconutat branch ships \`${SUSFS_TREE_VERSION}\`) |
+          | Build provenance | \`build-info-dipper.json\` |
+          | Checksums | \`SHA256SUMS\` (kernel zip, config, provenance and manager APK) |
           | Extra features | Baseband Guard · NoMount · Droidspaces (with memory limits) · TCP BBR + fq (default) |
           | Optimizations | ZRAM in lz4 by default (was lzo; zstd available) · power-efficient workqueues · TTL/HL targets · \`vm.swappiness\` and per-cgroup swappiness up to 200 (the ROM's 140 for background apps now applies) · Cortex-A55 tuning |
           | Build date | $(date -u +%Y-%m-%d) |
@@ -1205,4 +1346,4 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --title "Xiaomi SDM845 LineageOS ${LINEAGE_VERSION} — BakaSU" \
             --notes-file notes.md --latest \
-            dist/*.zip dist/config-*.txt dist/*.apk
+            dist/*.zip dist/config-*.txt dist/build-info-*.json dist/SHA256SUMS dist/*.apk
