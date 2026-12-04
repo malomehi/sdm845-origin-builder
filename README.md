@@ -179,6 +179,7 @@ check  ──►  build (dipper)  ──►  release (BakaSU only)
 2. **build** (currently `dipper` only)
    - Clones the selected Coconutat SDM845 kernel branch.
    - Downloads **AOSP Clang r547379**, the toolchain recommended by the kernel's author.
+   - Restores/saves a `ccache` cache keyed by runner, toolchain, device, branch and kernel commit (5 GiB maximum); cache misses compile normally.
    - Installs the selected root solution: BakaSU by default, or OriginSU at the exact selected tag with its 4.9 compatibility fixes.
    - Applies the selected SuSFS version and enables the shared features (Baseband Guard, NoMount, Droidspaces, TCP BBR + `fq` as default) and [optimizations](#-optimizations) for either root solution. The NoMount API compatibility check applies to OriginSU.
    - Packages like Coconutat: osm0sis AnyKernel3 + the tree's own `tools/AnyKernel3_sh/anykernel.sh`, with both `Image.gz` and `Image.gz-dtb`. AnyKernel3 flashes `Image.gz` and **keeps the DTB of your ROM's `boot.img`**. The zip is guarded to install on the Mi 8 (`dipper`) only.

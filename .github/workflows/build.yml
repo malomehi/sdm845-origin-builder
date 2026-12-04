@@ -241,6 +241,9 @@ jobs:
       CROSS_COMPILE: aarch64-linux-gnu-
       CROSS_COMPILE_ARM32: arm-linux-gnueabi-
       CONFIG_BUILD_ARM64_DT_OVERLAY: "y"
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 5G
 
     steps:
       - name: Free disk space
@@ -251,14 +254,17 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc build-essential bison flex zip curl git wget \
+          sudo apt-get install -y bc build-essential bison flex zip curl git wget ccache \
             libssl-dev libelf-dev zstd python3 python-is-python3 cpio unzip \
             binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: Clone kernel
+        id: kernel
         run: |
           git clone --depth=1 -b "$KERNEL_BRANCH" "https://github.com/${KERNEL_REPO}.git" "$KERNEL_DIR"
-          echo "KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse --short HEAD)
+          echo "KERNEL_COMMIT=$KERNEL_COMMIT" >> "$GITHUB_ENV"
+          echo "commit=$(git -C "$KERNEL_DIR" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Download AOSP Clang r547379
         run: |
@@ -268,6 +274,19 @@ jobs:
           rm -f /tmp/clang.tar.gz
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
           "$HOME/clang/bin/clang" --version | head -n1
+
+      - name: Prepare ccache directory
+        run: mkdir -p "$CCACHE_DIR"
+
+      - name: Restore kernel ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-${{ needs.check.outputs.branch }}-${{ steps.kernel.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-${{ needs.check.outputs.branch }}-${{ steps.kernel.outputs.commit }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-${{ needs.check.outputs.branch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-
 
       - name: Install the root solution (${{ env.ROOT }})
         working-directory: ${{ env.KERNEL_DIR }}
@@ -968,11 +987,13 @@ jobs:
       - name: Compile the kernel
         working-directory: ${{ env.KERNEL_DIR }}
         run: |
+          ccache --zero-stats
           set +e
           # Same command as build_kernel.sh
-          make ARCH=arm64 O=out CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 -j"$(nproc --all)" 2>&1 | tee build.log
+          make ARCH=arm64 O=out CC="ccache clang" LD=ld.lld LLVM=1 LLVM_IAS=1 -j"$(nproc --all)" 2>&1 | tee build.log
           RC=${PIPESTATUS[0]}
           set -e
+          ccache --show-stats
 
           echo "--- KernelSU messages ---"
           grep -E -- '-- (OriginSU|BakaSU|KernelSU|KPM|SUSFS|You )' build.log | sort -u || true
