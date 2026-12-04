@@ -1,9 +1,8 @@
 name: Build Xiaomi SDM845 Kernels with BakaSU or OriginSU
 
 # Based on Coconutat's SDM845 4.9 kernel (android_kernel_xiaomi_sdm845_lineageos_Exp),
-# which already ships SuSFS v2.3.0 and the SuSFS inline hooks (updated here to v2.4.0). The branch is picked
-# automatically: the most recent LineageOS version whose branch contains SuSFS
-# (currently lineage-22.2-BakaSU).
+# whose current lineage-22.2-BakaSU branch already ships SuSFS v2.4.0 and the inline hooks.
+# The branch is picked automatically: the most recent LineageOS version whose branch contains SuSFS.
 # BakaSU is the default root solution; OriginSU remains available as an alternative.
 # Build and packaging follow Coconutat's build_kernel.sh / sync_anykernel3.sh exactly;
 # both root solutions receive the shared SuSFS and kernel-feature improvements below.
@@ -32,10 +31,10 @@ on:
         options: [bakasu, originsu]
         default: bakasu
       susfs:
-        description: "SuSFS: v2.4.0 (JackA1ltman's 4.9 port, pinned) or tree (the tree's v2.3.0)"
+        description: "SuSFS from selected branch by default, or pin the compatible v2.4.0 port"
         type: choice
-        options: [v2.4.0, tree]
-        default: v2.4.0
+        options: [tree, v2.4.0]
+        default: tree
       kpm:
         description: "Enable CONFIG_KPM (experimental on 4.9)"
         type: boolean
@@ -62,8 +61,8 @@ env:
   # Toolchain used by Coconutat (see the kernel's README)
   CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/clang-r547379.tar.gz
   # SuSFS 4.9 port by JackA1ltman (NonGKI_Kernel_Build_2nd, Patches/Patch/susfs_patch_to_4.9.patch).
-  # BASE = the commit the Coconutat tree was built from (v2.3.0, identical fs/susfs.c);
-  # PORT = the v2.4.0 commit used here. Pinned so that a later change of the port cannot break builds.
+  # BASE = the v2.3.0 port used by older Coconutat branches;
+  # PORT = the v2.4.0 commit used when the selected branch is older. Both refs are pinned.
   SUSFS_PORT_REPO: JackA1ltman/NonGKI_Kernel_Build_2nd
   SUSFS_BASE_REF: 732feefc0d4132bc313d39d7a511b9b7bbe51ddb
   SUSFS_PORT_REF: 26f2313be61f7a8603a50b2dcd12171495a79d27
@@ -230,7 +229,7 @@ jobs:
       ANDROID_VERSION: ${{ needs.check.outputs.android }}
       ROOT: ${{ github.event_name == 'workflow_dispatch' && inputs.root || 'bakasu' }}
       KPM: ${{ github.event_name == 'workflow_dispatch' && inputs.kpm || 'false' }}
-      SUSFS: ${{ github.event_name == 'workflow_dispatch' && inputs.susfs || 'v2.4.0' }}
+      SUSFS: ${{ github.event_name == 'workflow_dispatch' && inputs.susfs || 'tree' }}
       # Environment exported by build_kernel.sh
       ARCH: arm64
       SUBARCH: arm64
@@ -400,14 +399,20 @@ jobs:
               || { echo "::error::hook ${p#*:} missing from ${p%%:*}"; exit 1; }
           done
           [ -f fs/susfs.c ] || { echo "::error::SuSFS missing from the tree"; exit 1; }
-          echo "Tree SuSFS: $(grep -m1 SUSFS_VERSION include/linux/susfs.h)"
+          TREE_SUSFS_VERSION=$(sed -nE 's/^#define SUSFS_VERSION "([^"]+)".*/\1/p' include/linux/susfs.h)
+          [ -n "$TREE_SUSFS_VERSION" ] \
+            || { echo "::error::could not read SUSFS_VERSION from include/linux/susfs.h"; exit 1; }
+          echo "Tree SuSFS: $TREE_SUSFS_VERSION"
+          echo "SUSFS_TREE_VERSION=$TREE_SUSFS_VERSION" >> "$GITHUB_ENV"
 
-          # --- SuSFS v2.3.0 (tree) -> v2.4.0 (JackA1ltman's 4.9 port) ---
-          # The tree carries that port at SUSFS_BASE_REF. Between it and SUSFS_PORT_REF only
+          # --- Keep the selected tree version or target v2.4.0 ---
+          # tree is the default so new upstream SuSFS versions are used without a stale pin.
+          # The pinned v2.4.0 option can upgrade older branches from the known v2.3.0 base.
+          # Between SUSFS_BASE_REF and SUSFS_PORT_REF only
           # fs/susfs.c, include/linux/susfs{,_def}.h, fs/Makefile, fs/namei.c and fs/readdir.c
           # change; every other SuSFS hook is identical. The script replaces the three SuSFS files,
           # reverts the old hunks of the other changed files and applies the new ones, and stops
-          # if the tree is not exactly the expected base. susfs=tree keeps the tree's version.
+          # if an older tree is not exactly the expected base. susfs=tree keeps the selected branch's version.
           if [ "$SUSFS" = "tree" ]; then
             echo "SuSFS: keeping the tree's version (input susfs=tree)"
           else
@@ -1033,6 +1038,7 @@ jobs:
           cp "$KERNEL_DIR/build.log"   dist/build-${DEVICE}.log
           echo "KERNEL_COMMIT=$KERNEL_COMMIT" > dist/info-${DEVICE}.txt
           echo "KERNEL_RELEASE=$KREL" >> dist/info-${DEVICE}.txt
+          echo "SUSFS_TREE_VERSION=$SUSFS_TREE_VERSION" >> dist/info-${DEVICE}.txt
           echo "SUSFS_VERSION=$(grep -m1 SUSFS_VERSION "$KERNEL_DIR/include/linux/susfs.h" | cut -d'"' -f2)" >> dist/info-${DEVICE}.txt
           if [ "$ROOT" = "bakasu" ]; then
             BAKASU_VERSION_CODE=$(sed -nE 's/^-- BakaSU version code: ([0-9]+)$/\1/p' "$KERNEL_DIR/build.log" | tail -n 1)
@@ -1155,7 +1161,7 @@ jobs:
           | BakaSU manager | [\`${BAKASU_COMMIT}\`](https://github.com/Baka-SU/BakaSU/commit/${BAKASU_COMMIT}) (version code \`${BAKASU_VERSION_CODE}\`; arm64-v8a APK attached) |
           | BakaSU driver version code | \`${BAKASU_VERSION_CODE}\` (verified against the arm64-v8a manager APK) |
           | Kernel version | \`${KERNEL_RELEASE}\` |
-          | SuSFS | \`${SUSFS_VERSION}\` (inline hook; v2.4.0 = JackA1ltman's 4.9 port, the tree ships v2.3.0) |
+          | SuSFS | \`${SUSFS_VERSION}\` (inline hook; selected Coconutat branch ships \`${SUSFS_TREE_VERSION}\`) |
           | Extra features | Baseband Guard · NoMount · Droidspaces (with memory limits) · TCP BBR + fq (default) |
           | Optimizations | ZRAM in lz4 by default (was lzo; zstd available) · power-efficient workqueues · TTL/HL targets · \`vm.swappiness\` and per-cgroup swappiness up to 200 (the ROM's 140 for background apps now applies) · Cortex-A55 tuning |
           | Build date | $(date -u +%Y-%m-%d) |
