@@ -282,7 +282,7 @@ jobs:
         run: mkdir -p "$CCACHE_DIR"
 
       - name: Restore kernel ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-${{ needs.check.outputs.branch }}-${{ steps.kernel.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
