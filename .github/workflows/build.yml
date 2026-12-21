@@ -31,7 +31,7 @@ on:
         options: [bakasu, originsu]
         default: bakasu
       susfs:
-        description: "SuSFS from selected branch by default, or pin the compatible v2.4.0 port"
+        description: "Coconutat's integrated SuSFS port (tree) or the latest pinned 4.9 port snapshot (v2.4.0)"
         type: choice
         options: [tree, v2.4.0]
         default: tree
@@ -61,11 +61,11 @@ env:
   # Toolchain used by Coconutat (see the kernel's README)
   CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/clang-r547379.tar.gz
   # SuSFS 4.9 port by JackA1ltman (NonGKI_Kernel_Build_2nd, Patches/Patch/susfs_patch_to_4.9.patch).
-  # BASE = the v2.3.0 port used by older Coconutat branches;
-  # PORT = the v2.4.0 commit used when the selected branch is older. Both refs are pinned.
+  # BASE = the v2.4.0 port Coconutat integrated, with its documented 4.9 adaptations;
+  # PORT = the latest pinned commit in the 4.9 port repository (also v2.4.0).
   SUSFS_PORT_REPO: JackA1ltman/NonGKI_Kernel_Build_2nd
-  SUSFS_BASE_REF: 732feefc0d4132bc313d39d7a511b9b7bbe51ddb
-  SUSFS_PORT_REF: 26f2313be61f7a8603a50b2dcd12171495a79d27
+  SUSFS_BASE_REF: 935a98c0d11c02b5bd1db57d2832b66d641568b5
+  SUSFS_PORT_REF: 9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
   KBUILD_BUILD_USER: builder
   KBUILD_BUILD_HOST: github-actions
 
@@ -427,30 +427,24 @@ jobs:
           echo "Tree SuSFS: $TREE_SUSFS_VERSION"
           echo "SUSFS_TREE_VERSION=$TREE_SUSFS_VERSION" >> "$GITHUB_ENV"
 
-          # --- Keep the selected tree version or target v2.4.0 ---
-          # tree is the default so new upstream SuSFS versions are used without a stale pin.
-          # The pinned v2.4.0 option can upgrade older branches from the known v2.3.0 base.
-          # Between SUSFS_BASE_REF and SUSFS_PORT_REF only
-          # fs/susfs.c, include/linux/susfs{,_def}.h, fs/Makefile, fs/namei.c and fs/readdir.c
-          # change; every other SuSFS hook is identical. The script replaces the three SuSFS files,
-          # reverts the old hunks of the other changed files and applies the new ones, and stops
-          # if an older tree is not exactly the expected base. susfs=tree keeps the selected branch's version.
-          if [ "$SUSFS" = "tree" ]; then
-            echo "SuSFS: keeping the tree's version (input susfs=tree)"
+          # tree preserves Coconutat's integrated port; v2.4.0 selects the latest port commit.
+          SUSFS_TARGET_REF="$SUSFS_BASE_REF"
+          if [ "$SUSFS" = "v2.4.0" ]; then
+            SUSFS_TARGET_REF="$SUSFS_PORT_REF"
+          fi
+          echo "SUSFS_TARGET_REF=$SUSFS_TARGET_REF" >> "$GITHUB_ENV"
+          echo "SuSFS target port: $SUSFS_TARGET_REF (mode $SUSFS)"
+          P="https://raw.githubusercontent.com/${SUSFS_PORT_REPO}"
+          curl -fLSs --retry 3 -o /tmp/susfs_base.patch "$P/$SUSFS_BASE_REF/Patches/Patch/susfs_patch_to_4.9.patch"
+          if [ "$SUSFS_TARGET_REF" = "$SUSFS_BASE_REF" ]; then
+            cp /tmp/susfs_base.patch /tmp/susfs_target.patch
           else
-            P="https://raw.githubusercontent.com/${SUSFS_PORT_REPO}"
-            curl -fLSs --retry 3 -o /tmp/susfs_base.patch "$P/$SUSFS_BASE_REF/Patches/Patch/susfs_patch_to_4.9.patch"
-            curl -fLSs --retry 3 -o /tmp/susfs_new.patch "$P/$SUSFS_PORT_REF/Patches/Patch/susfs_patch_to_4.9.patch"
-            cat > /tmp/susfs_update.py <<'PY'
+            curl -fLSs --retry 3 -o /tmp/susfs_target.patch "$P/$SUSFS_TARGET_REF/Patches/Patch/susfs_patch_to_4.9.patch"
+          fi
+          cat > /tmp/susfs_update.py <<'PY'
           #!/usr/bin/env python3
-          # Move the tree's SuSFS from one JackA1ltman 4.9 port to a newer one.
-          #   usage: susfs_update.py <base.patch> <new.patch>   (run from the kernel tree)
-          # base.patch = the port the tree was built from, new.patch = the port to move to.
-          # - new files (fs/susfs.c, include/linux/susfs*.h): the tree must hold exactly the base
-          #   version (otherwise stop), then the new version is written;
-          # - files whose hunks are identical in both ports: left alone;
-          # - files whose hunks changed: the base hunks are reverted, then the new ones applied.
-          import os, subprocess, sys
+          # Verify Coconutat's integrated port, or migrate it to the selected port.
+          import os, shutil, subprocess, sys, tempfile
 
           def split(path):
               files, cur = {}, None
@@ -469,96 +463,219 @@ jobs:
           def is_new(section):
               return "\nnew file mode" in section or "\n--- /dev/null" in section
 
+          def is_deleted(section):
+              return "\ndeleted file mode" in section
+
           def new_content(section):
               out, body = [], False
-              for l in section.split("\n"):
-                  if l.startswith("@@"):
+              for line in section.split("\n"):
+                  if line.startswith("@@"):
                       body = True
                       continue
-                  if body and l.startswith("+"):
-                      out.append(l[1:])
+                  if body and line.startswith("+"):
+                      out.append(line[1:])
               return "\n".join(out) + "\n"
 
-          def run_patch(section, reverse):
-              args = ["patch", "-p1", "--no-backup-if-mismatch", "-r", "-", "-s"]
+          def check_patch(section, reverse=False, cwd="."):
+              args = ["patch", "-p1", "--no-backup-if-mismatch", "-r", "-"]
               if reverse:
                   args.append("-R")
-              for dry in (True, False):
-                  r = subprocess.run(args + (["--dry-run"] if dry else []), input=section,
-                                     text=True, capture_output=True, errors="surrogateescape")
-                  if r.returncode:
-                      return r.stdout + r.stderr
-              return None
+              r = subprocess.run(args + ["--dry-run"], cwd=cwd, input=section, text=True,
+                                 capture_output=True, errors="surrogateescape")
+              return r.stdout + r.stderr if r.returncode else None
+
+          def run_patch(section, reverse=False, cwd="."):
+              err = check_patch(section, reverse, cwd)
+              if err:
+                  return err
+              args = ["patch", "-p1", "--no-backup-if-mismatch", "-r-"]
+              if reverse:
+                  args.append("-R")
+              r = subprocess.run(args, cwd=cwd, input=section, text=True,
+                                 capture_output=True, errors="surrogateescape")
+              return r.stdout + r.stderr if r.returncode else None
 
           def version(text):
-              for l in text.split("\n"):
-                  if l.startswith("#define SUSFS_VERSION"):
-                      return l.split('"')[1]
+              for line in text.split("\n"):
+                  if line.startswith("#define SUSFS_VERSION"):
+                      return line.split('"')[1]
               return "?"
 
-          base, new = split(sys.argv[1]), split(sys.argv[2])
-          if set(base) != set(new):
-              print("::warning::file lists differ: only in base %s, only in new %s"
-                    % (sorted(set(base) - set(new)), sorted(set(new) - set(base))))
+          def hunk_patch(section, marker):
+              lines = section.splitlines(keepends=True)
+              first = next((i for i, line in enumerate(lines) if line.startswith("@@")), None)
+              if first is None:
+                  return None
+              prefix, blocks, current = "".join(lines[:first]), [], []
+              for line in lines[first:]:
+                  if line.startswith("@@") and current:
+                      blocks.append("".join(current))
+                      current = []
+                  current.append(line)
+              if current:
+                  blocks.append("".join(current))
+              found = [block for block in blocks if marker in block]
+              return prefix + found[0] if len(found) == 1 else None
 
+          def check_coconutat_adaptations():
+              stat = open("fs/stat.c", errors="surrogateescape").read()
+              task_mmu = open("fs/proc/task_mmu.c", errors="surrogateescape").read()
+              if ("inode->i_op->getattr(path->mnt, path->dentry, stat);" not in stat
+                      or "susfs_sus_kstat_spoof_generic_fillattr" not in stat):
+                  return "fs/stat.c: Coconutat's documented 4.9 getattr adaptation was not found"
+              for marker in ("SUSFS_IS_INODE_SUS_MAP", "susfs_sus_kstat_spoof_show_map_vma",
+                             "susfs_open_redirect_spoof_show_map_vma_srcu"):
+                  if marker not in task_mmu:
+                      return "fs/proc/task_mmu.c: expected Coconutat 4.9 adaptation is missing"
+              return None
+
+          def verify_base(base):
+              for path, section in sorted(base.items()):
+                  if not changes(section) or path in ("fs/stat.c", "fs/proc/task_mmu.c"):
+                      continue
+                  if is_new(section):
+                      if not os.path.exists(path) or open(path, errors="surrogateescape").read() != new_content(section):
+                          return "%s: does not match Coconutat's pinned base port" % path
+                  elif is_deleted(section):
+                      if os.path.exists(path):
+                          return "%s: expected the base port's deleted file to be absent" % path
+                  elif check_patch(section, reverse=True):
+                      return "%s: does not match Coconutat's pinned base port" % path
+              return check_coconutat_adaptations()
+
+          def can_migrate(path, base_section, target_section):
+              with tempfile.TemporaryDirectory() as temp:
+                  copied = os.path.join(temp, path)
+                  os.makedirs(os.path.dirname(copied), exist_ok=True)
+                  shutil.copy2(path, copied)
+                  if base_section and changes(base_section):
+                      if run_patch(base_section, reverse=True, cwd=temp):
+                          return False
+                  return not (target_section and changes(target_section)
+                              and check_patch(target_section, cwd=temp))
+
+          base, target = split(sys.argv[1]), split(sys.argv[2])
+          mode = sys.argv[3]
           tree_ver = version(open("include/linux/susfs.h").read())
           base_ver = version(new_content(base["include/linux/susfs.h"]))
-          new_ver = version(new_content(new["include/linux/susfs.h"]))
-          print("SuSFS: tree %s, base port %s, new port %s" % (tree_ver, base_ver, new_ver))
-          if tree_ver == new_ver:
-              print("-- tree already at %s, nothing to do" % new_ver)
-              sys.exit(0)
-
-          errors = []
-          # 1) check everything before touching anything
-          for f in sorted(set(base) | set(new)):
-              b, n = base.get(f, ""), new.get(f, "")
-              if changes(b) == changes(n):
-                  continue
-              if is_new(b) or is_new(n):
-                  if b and (not os.path.exists(f) or open(f, errors="surrogateescape").read() != new_content(b)):
-                      errors.append("%s: the tree's copy is not the one of the base port" % f)
-              elif f not in base or f not in new:
-                  errors.append("%s: only in one port" % f)
-              else:
-                  r = subprocess.run(["patch", "-p1", "-R", "--dry-run", "-s", "-r", "-"], input=b,
-                                     text=True, capture_output=True, errors="surrogateescape")
-                  if r.returncode:
-                      errors.append("%s: the base port hunks do not revert cleanly\n%s" % (f, r.stdout + r.stderr))
-          if errors:
-              for e in errors:
-                  print("::error::" + e)
-              print("::error::the tree's SuSFS is not the expected base port: update SUSFS_BASE_REF")
+          target_ver = version(new_content(target["include/linux/susfs.h"]))
+          print("SuSFS: tree %s, Coconutat base %s, selected port %s"
+                % (tree_ver, base_ver, target_ver))
+          if tree_ver != base_ver:
+              print("::error::the selected Coconutat branch is not at SUSFS_BASE_REF")
+              sys.exit(1)
+          base_error = verify_base(base)
+          if base_error:
+              print("::error::" + base_error)
               sys.exit(1)
 
-          # 2) apply
-          for f in sorted(set(base) | set(new)):
-              b, n = base.get(f, ""), new.get(f, "")
-              if changes(b) == changes(n):
+          if mode == "tree":
+              print("-- keeping Coconutat's integrated port and its 4.9 adaptations")
+              sys.exit(0)
+
+          stat_target = target.get("fs/stat.c", "")
+          stat_hunk = hunk_patch(stat_target, "security_inode_readlink")
+          stat_path = "fs/stat.c"
+          stat_text = open(stat_path, errors="surrogateescape").read()
+          stat_anchor = (
+              "extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, "
+              "struct kstat *stat, u32 result_mask);\n"
+              "#endif // #if defined(CONFIG_KSU_SUSFS_SUS_KSTAT)"
+          )
+          redirect_decl = (
+              "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\n"
+              "extern int susfs_open_redirect_spoof_vfs_readlink(struct inode *inode, "
+              "char __user *buffer, int buflen);\n"
+              "#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT"
+          )
+          if not stat_hunk:
+              print("::error::fs/stat.c: latest port's readlink hunk was not found")
+              sys.exit(1)
+          add_stat_decl = redirect_decl not in stat_text
+          if add_stat_decl and stat_text.count(stat_anchor) != 1:
+              print("::error::fs/stat.c: cannot preserve Coconutat's 4.9 adaptation while adding OpenRedirect")
+              sys.exit(1)
+          add_stat_hunk = check_patch(stat_hunk, reverse=True) is not None
+          if add_stat_hunk and check_patch(stat_hunk):
+              print("::error::fs/stat.c: latest OpenRedirect readlink hunk does not apply")
+              sys.exit(1)
+
+          operations = []
+          for path in sorted(set(base) | set(target)):
+              old, new = base.get(path, ""), target.get(path, "")
+              if path == "fs/stat.c" or changes(old) == changes(new):
                   continue
-              if is_new(n):
-                  os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
-                  open(f, "w", errors="surrogateescape").write(new_content(n))
-                  print("-- %s replaced (%d lines)" % (f, new_content(n).count("\n")))
+              if is_new(new):
+                  current = open(path, errors="surrogateescape").read() if os.path.exists(path) else None
+                  if current == new_content(new):
+                      continue
+                  if is_new(old) and current == new_content(old):
+                      operations.append(("replace", path, new_content(new)))
+                  else:
+                      print("::error::%s: source is neither the Coconutat base nor the selected port" % path)
+                      sys.exit(1)
                   continue
-              err = run_patch(b, reverse=True)
-              if err:
-                  print("::error::%s: could not revert the base port hunks\n%s" % (f, err))
+              if new and check_patch(new, reverse=True) is None:
+                  continue
+              if old and changes(old):
+                  if not can_migrate(path, old, new):
+                      print("::error::%s: cannot safely migrate from Coconutat's base port" % path)
+                      sys.exit(1)
+                  operations.append(("migrate", path, old, new))
+              elif new and check_patch(new) is None:
+                  operations.append(("apply", path, new))
+              else:
+                  print("::error::%s: neither base nor selected port hunks match" % path)
                   sys.exit(1)
-              err = run_patch(n, reverse=False)
+
+          for operation in operations:
+              kind, path, *sections = operation
+              if kind == "replace":
+                  os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                  with open(path, "w", errors="surrogateescape") as out:
+                      out.write(sections[0])
+              elif kind == "migrate":
+                  old, new = sections
+                  err = run_patch(old, reverse=True)
+                  if err:
+                      print("::error::%s: could not revert Coconutat's base hunks\n%s" % (path, err))
+                      sys.exit(1)
+                  if new and changes(new):
+                      err = run_patch(new)
+                      if err:
+                          print("::error::%s: could not apply selected port hunks\n%s" % (path, err))
+                          sys.exit(1)
+              elif kind == "apply":
+                  err = run_patch(sections[0])
+                  if err:
+                      print("::error::%s: could not apply selected port hunks\n%s" % (path, err))
+                      sys.exit(1)
+
+          if add_stat_decl:
+              stat_text = stat_text.replace(stat_anchor, stat_anchor + "\n" + redirect_decl, 1)
+              with open(stat_path, "w", errors="surrogateescape") as out:
+                  out.write(stat_text)
+          if add_stat_hunk:
+              err = run_patch(stat_hunk)
               if err:
-                  print("::error::%s: could not apply the new port hunks\n%s" % (f, err))
+                  print("::error::fs/stat.c: could not apply OpenRedirect readlink hunk\n%s" % err)
                   sys.exit(1)
-              print("-- %s updated (hunks of the new port)" % f)
 
           got = version(open("include/linux/susfs.h").read())
-          if got != new_ver:
-              print("::error::SuSFS version after update is %s, expected %s" % (got, new_ver))
+          if got != target_ver:
+              print("::error::SuSFS version after update is %s, expected %s" % (got, target_ver))
+              sys.exit(1)
+          if check_coconutat_adaptations():
+              print("::error::Coconutat's 4.9 adaptations were not preserved")
+              sys.exit(1)
+          if "susfs_open_redirect_spoof_vfs_readlink" not in open(stat_path).read():
+              print("::error::fs/stat.c: OpenRedirect readlink hook is missing")
               sys.exit(1)
           print("-- SuSFS %s -> %s" % (tree_ver, got))
 
           PY
-            python3 /tmp/susfs_update.py /tmp/susfs_base.patch /tmp/susfs_new.patch
+          python3 /tmp/susfs_update.py /tmp/susfs_base.patch /tmp/susfs_target.patch "$SUSFS"
+          if [ "$SUSFS" = "v2.4.0" ]; then
             # Port bug: SUSFS_LOGI_RL/SUSFS_LOGE_RL are only defined when CONFIG_KSU_SUSFS_ENABLE_LOG
             # is on (it is off here) -> "implicit declaration of function 'SUSFS_LOGI_RL'".
             if grep -q 'SUSFS_LOG[IE]_RL(' fs/susfs.c && ! grep -qE '^#define SUSFS_LOGI_RL\(fmt, \.\.\.\)[[:space:]]*$' fs/susfs.c; then
@@ -567,8 +684,8 @@ jobs:
                 && echo "-- fs/susfs.c: empty SUSFS_LOG*_RL added for builds without SuSFS logging" \
                 || { echo "::error::could not add the SUSFS_LOG*_RL fallbacks"; exit 1; }
             fi
-            echo "SuSFS now: $(grep -m1 SUSFS_VERSION include/linux/susfs.h)"
           fi
+          echo "SuSFS now: $(grep -m1 SUSFS_VERSION include/linux/susfs.h)"
 
           # OriginSU v4.3.0 predates SuSFS v2.4.0: wire its one new command, the sus_path uid
           # filter (CMD_SUSFS_SET_SUS_PATH_UID_FILTER = apps allowed to see the hidden paths),
@@ -1176,9 +1293,7 @@ jobs:
                   "mode": os.environ["SUSFS"],
                   "tree_version": os.environ["SUSFS_TREE_VERSION"],
                   "built_version": os.environ["FINAL_SUSFS_VERSION"],
-                  "pinned_port_commit": (
-                      os.environ.get("SUSFS_PORT_REF") if os.environ["SUSFS"] == "v2.4.0" else None
-                  ),
+                  "pinned_port_commit": os.environ["SUSFS_TARGET_REF"],
               },
               "configuration": {
                   "kpm_enabled": os.environ["KPM"] == "true",

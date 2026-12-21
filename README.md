@@ -34,7 +34,7 @@ Both root-solution build modes enable the following kernel features and optimiza
 
 | Feature | Upstream | What it does | Kernel config |
 |---|---|---|---|
-| **SuSFS** (currently v2.4.0) | [simonpunk](https://gitlab.com/simonpunk/susfs4ksu), 4.9 port by [JackA1ltman](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd) | Hides root/mounts from detection. By default the build uses the selected Coconutat branch's version; the pinned v2.4.0 port can update compatible v2.3.0 branches (see [SuSFS v2.4.0](#-susfs-v240)) | `CONFIG_KSU_SUSFS_*` |
+| **SuSFS** (currently v2.4.0) | [simonpunk](https://gitlab.com/simonpunk/susfs4ksu), 4.9 port by [JackA1ltman](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd) | Hides root/mounts from detection. `tree` preserves Coconutat's integrated port; `v2.4.0` updates it to the latest pinned 4.9 snapshot (see [SuSFS v2.4.0](#-susfs-v240)) | `CONFIG_KSU_SUSFS_*` |
 | **Baseband Guard** | [vc-teahouse](https://github.com/vc-teahouse/Baseband-guard) | LSM that blocks writes to the modem/baseband partitions | `CONFIG_BBG=y` |
 | **NoMount** | [maxsteeel](https://github.com/maxsteeel/nomount) | Builds the NoMount driver into the kernel (VFS path redirection, nothing in `/proc/mounts`). OriginSU v4.3.0 can control it through *OriginMount*; BakaSU manager integration has not been verified | `CONFIG_NOMOUNT=y` |
 | **Droidspaces** | [ravindu644](https://github.com/ravindu644/Droidspaces-OSS) | Namespace/cgroup isolation to run isolated Android/Linux spaces | `CONFIG_NAMESPACES`, `CONFIG_*_NS`, cgroups, netfilter… |
@@ -225,7 +225,7 @@ The secret scanner uses `.secrets.baseline` for reviewed findings. Investigate n
 | `originsu_ref` | `v4.3.0` | OriginSU tag to build (`v4.x` only) |
 | `kernel_branch` | *(latest LineageOS with SuSFS)* | Force a branch of the Coconutat kernel tree (e.g. `lineage-22.2-ReSukiSU`) |
 | `root` | `bakasu` | Select `bakasu` (default) or `originsu`; both use the selected SuSFS version and shared kernel features. OriginSU is artifact-only |
-| `susfs` | `tree` | Uses the selected Coconutat branch's SuSFS unchanged (currently v2.4.0 on `lineage-22.2-BakaSU`); `v2.4.0` pins JackA1ltman's compatible 4.9 port and can upgrade a known older v2.3.0 branch |
+| `susfs` | `tree` | Verifies and preserves Coconutat's integrated v2.4.0 port (including its 4.9 adaptations); `v2.4.0` updates it to the latest pinned JackA1ltman 4.9 port snapshot. Both report v2.4.0; the selected port commit is recorded in build metadata |
 | `kpm` | `false` | Enable `CONFIG_KPM` (experimental on 4.9 kernels) |
 | `publish` | `true` | Publish or replace the BakaSU GitHub Release (ignored for OriginSU builds) |
 
@@ -233,7 +233,7 @@ The secret scanner uses `.secrets.baseline` for reviewed findings. Investigate n
 
 ## 🫥 SuSFS v2.4.0
 
-The current Coconutat branch, [`lineage-22.2-BakaSU`](https://github.com/Coconutat/android_kernel_xiaomi_sdm845_lineageos_Exp/blob/lineage-22.2-BakaSU/include/linux/susfs.h), includes SuSFS **v2.4.0**. By default, the build uses the selected branch's version unchanged, so upstream SuSFS changes flow into builds automatically; the selected tree version and final version are recorded in the build metadata. The optional `susfs` = `v2.4.0` mode pins JackA1ltman's 4.9 port and can update a compatible older v2.3.0 branch. Between those pinned ports, only `fs/susfs.c`, the SuSFS headers and the SuSFS hooks in `fs/namei.c`, `fs/readdir.c` and `fs/Makefile` change; other hooks are identical. If the selected branch has an unrecognized version or its source no longer matches the expected v2.3.0 base, the pinned update fails rather than applying a potentially misplaced patch. `susfs` = `tree` always keeps the selected branch's version.
+The current Coconutat branch, [`lineage-22.2-BakaSU`](https://github.com/Coconutat/android_kernel_xiaomi_sdm845_lineageos_Exp/blob/lineage-22.2-BakaSU/include/linux/susfs.h), includes SuSFS **v2.4.0**. `SUSFS_BASE_REF` is pinned to [`935a98c`](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd/commit/935a98c0d11c02b5bd1db57d2832b66d641568b5), the 4.9 port snapshot that matches Coconutat's v2.4.0 integration. Coconutat also made documented 4.9 adaptations in `fs/stat.c` and `fs/proc/task_mmu.c`; `tree` verifies the baseline and keeps those changes. `SUSFS_PORT_REF` is pinned to [`9cf4a5c`](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd/commit/9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b), the latest port-repository commit at the time of pinning. Both patches report **v2.4.0**; choosing `v2.4.0` applies their patch-level differences rather than relying on a version-string change. The updater handles files added or removed between the snapshots and preserves Coconutat's 4.9 `getattr` adaptation while adding the newer OpenRedirect readlink hook. The original tree version, final version and selected port commit are recorded in build metadata.
 
 What changes for you, with the **susfs4ksu** module (sidex15):
 
@@ -251,8 +251,8 @@ OriginSU v4.3.0 predates v2.4.0, so its build wires that one new command into Or
 
 | Problem | What to do |
 |---|---|
-| Build fails with "the tree's SuSFS is not the expected base port" | The selected Coconutat branch has a SuSFS version/source the pinned updater does not recognize. Use `susfs` = `tree` to build it unchanged, or update the pinned base/port refs and this documentation after checking the upstream change |
-| SuSFS v2.4.0 problem (an app no longer sees a file it needs, detection) | Try `susfs` = `tree` to use the selected branch unchanged. To test v2.3.0, select a Coconutat branch that contains v2.3.0, if available |
+| Build fails with "the selected Coconutat branch is not at SUSFS_BASE_REF" or a base-port mismatch | The selected branch differs from Coconutat's pinned v2.4.0 baseline. Choose the Coconutat branch carrying that baseline, or review its SuSFS changes before updating the refs and compatibility checks |
+| SuSFS v2.4.0 problem (an app no longer sees a file it needs, detection) | Try `susfs` = `tree` to use the selected branch unchanged |
 | Build fails in *Install the root solution* with "hook … missing" | The kernel tree changed its SuSFS hooks — check the Coconutat repo, or pin an older `kernel_branch` |
 | `::warning` about a Droidspaces patch being skipped | Expected on 4.9 — the upstream fix doesn't fit this tree; the build continues with the Droidspaces configs enabled (see the Droidspaces note above) |
 | Droidspaces greys out `--cpus` | Expected: the CPU limit needs `CONFIG_CFS_BANDWIDTH`, which Qualcomm's WALT scheduler excludes on this kernel. Memory/swap limits work |
