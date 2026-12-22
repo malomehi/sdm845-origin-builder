@@ -290,13 +290,14 @@ jobs:
 
       - name: Cache AOSP Clang r547379
         id: clang-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           # Bump the version in this key when CLANG_URL changes.
           path: ${{ runner.temp }}/clang-r547379
           key: clang-${{ runner.os }}-${{ runner.arch }}-r547379-v1
 
       - name: Set up AOSP Clang r547379
+        id: clang-setup
         run: |
           CLANG_DIR="$RUNNER_TEMP/clang-r547379"
           if [ ! -x "$CLANG_DIR/bin/clang" ] || [ ! -s "$CLANG_DIR/.archive.sha256" ]; then
@@ -612,11 +613,25 @@ jobs:
           fi
           echo "SuSFS now: $(grep -m1 SUSFS_VERSION include/linux/susfs.h)"
 
-      - name: Set up NoMount sources
+      - name: Set up external kernel feature sources
         working-directory: ${{ env.KERNEL_DIR }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [ -f ./sync_baseband_guard.sh ]; then
+            bash ./sync_baseband_guard.sh
+            BBG_REPO_DIR=SDK/Baseband-guard
+          else
+            BBG_SETUP_URI="https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh"
+            curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$BBG_SETUP_URI" | bash \
+              || { echo "::error::Baseband Guard setup failed"; exit 1; }
+            BBG_REPO_DIR=Baseband-guard
+          fi
+          [ -f security/baseband-guard/Kconfig ] \
+            || { echo "::error::Baseband Guard setup did not provide security/baseband-guard/Kconfig"; exit 1; }
+          BBG_COMMIT=$(git -C "$BBG_REPO_DIR" rev-parse HEAD)
+          echo "BBG_COMMIT=$BBG_COMMIT" >> "$GITHUB_ENV"
+
           # fs/Kconfig sources NoMount's Kconfig, so its files must exist before defconfig runs.
           NOMOUNT_SETUP_BRANCH="v2.3.0-720"
           if [ -f ./sync_nomount.sh ]; then
@@ -668,17 +683,6 @@ jobs:
         run: |
           ########## 1) Baseband Guard (vc-teahouse) ##########
           echo "== Baseband Guard =="
-          if [ -f ./sync_baseband_guard.sh ]; then
-            bash ./sync_baseband_guard.sh
-            BBG_REPO_DIR=SDK/Baseband-guard
-          else
-            BBG_SETUP_URI="https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh"
-            curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$BBG_SETUP_URI" | bash \
-              || { echo "::error::Baseband Guard setup failed"; exit 1; }
-            BBG_REPO_DIR=Baseband-guard
-          fi
-          BBG_COMMIT=$(git -C "$BBG_REPO_DIR" rev-parse HEAD)
-          echo "BBG_COMMIT=$BBG_COMMIT" >> "$GITHUB_ENV"
           grep -q '^CONFIG_BBG=y$' out/.config || ./scripts/config --file out/.config -e BBG
           sed -i 's|^REPO_LINK :=.*|REPO_LINK := https://github.com/vc-teahouse/Baseband-guard|' Baseband-guard/Makefile
 
@@ -1231,6 +1235,13 @@ jobs:
         with:
           name: sdm845-${{ matrix.device }}-bakasu
           path: dist/*
+
+      - name: Save AOSP Clang cache
+        if: ${{ always() && steps.clang-cache.outcome == 'success' && steps.clang-setup.outcome == 'success' && steps.clang-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/clang-r547379
+          key: clang-${{ runner.os }}-${{ runner.arch }}-r547379-v1
 
   # ------------------------------------------------------------------
   # 3) Publish the GitHub Release
