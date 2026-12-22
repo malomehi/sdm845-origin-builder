@@ -3,6 +3,7 @@ name: Build Xiaomi SDM845 Kernels with BakaSU
 # Based on Coconutat's SDM845 4.9 kernel (android_kernel_xiaomi_sdm845_lineageos_Exp),
 # whose current lineage-22.2-BakaSU branch already ships SuSFS v2.4.0 and the inline hooks.
 # The branch is picked automatically: the most recent LineageOS version whose branch contains SuSFS.
+# The matching LineageOS kernel branch is merged when it shares history and applies without conflicts.
 # Build and packaging follow Coconutat's build_kernel.sh / sync_anykernel3.sh exactly;
 # BakaSU receives the shared SuSFS and kernel-feature improvements below.
 # Manual runs only.
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       kernel_branch:
-        description: "Coconutat kernel branch (empty = latest LineageOS with SuSFS)"
+        description: "Coconutat branch (empty = latest); merge matching LineageOS changes when clean"
         required: false
         default: ""
       susfs:
@@ -211,9 +212,81 @@ jobs:
         id: kernel
         run: |
           git clone --depth=1 -b "$KERNEL_BRANCH" "https://github.com/${KERNEL_REPO}.git" "$KERNEL_DIR"
-          KERNEL_COMMIT=$(git -C "$KERNEL_DIR" rev-parse HEAD)
+          cd "$KERNEL_DIR"
+          KERNEL_COMMIT=$(git rev-parse HEAD)
+          UPSTREAM_BRANCH="lineage-${LINEAGE_VERSION}"
+          UPSTREAM_COMMIT=none
+          UPSTREAM_MISSING_COMMITS=unknown
+          UPSTREAM_MERGE_STATUS=branch-not-found
+
+          git remote add upstream https://github.com/LineageOS/android_kernel_xiaomi_sdm845.git
+          if ! UPSTREAM_REMOTE_REF=$(git ls-remote --heads upstream "refs/heads/$UPSTREAM_BRANCH"); then
+            echo "::error::Could not query the LineageOS upstream repository."
+            exit 1
+          fi
+          if [ -z "$UPSTREAM_REMOTE_REF" ] && [[ "$LINEAGE_VERSION" != *.* ]]; then
+            UPSTREAM_BRANCH="${UPSTREAM_BRANCH}.0"
+            if ! UPSTREAM_REMOTE_REF=$(git ls-remote --heads upstream "refs/heads/$UPSTREAM_BRANCH"); then
+              echo "::error::Could not query the LineageOS upstream repository."
+              exit 1
+            fi
+          fi
+
+          if [ -n "$UPSTREAM_REMOTE_REF" ]; then
+            UPSTREAM_REF="refs/remotes/upstream/$UPSTREAM_BRANCH"
+            git fetch --no-tags --depth=1 upstream \
+              "+refs/heads/$UPSTREAM_BRANCH:$UPSTREAM_REF"
+            UPSTREAM_COMMIT=$(git rev-parse "$UPSTREAM_REF")
+            MERGE_BASE=""
+            for depth in 100 500 2000; do
+              MERGE_BASE=$(git merge-base HEAD "$UPSTREAM_REF" 2>/dev/null || true)
+              [ -n "$MERGE_BASE" ] && break
+              git fetch --no-tags --deepen="$depth" origin \
+                "+refs/heads/$KERNEL_BRANCH:refs/remotes/origin/$KERNEL_BRANCH"
+              git fetch --no-tags --deepen="$depth" upstream \
+                "+refs/heads/$UPSTREAM_BRANCH:$UPSTREAM_REF"
+            done
+            [ -n "$MERGE_BASE" ] \
+              || MERGE_BASE=$(git merge-base HEAD "$UPSTREAM_REF" 2>/dev/null || true)
+
+            if [ -z "$MERGE_BASE" ]; then
+              UPSTREAM_MERGE_STATUS=no-common-history
+              echo "::warning::No shared history found between $KERNEL_BRANCH and LineageOS $UPSTREAM_BRANCH; building Coconutat unchanged."
+            else
+              UPSTREAM_MISSING_COMMITS=$(git rev-list --count "HEAD..$UPSTREAM_REF")
+              if [ "$UPSTREAM_MISSING_COMMITS" -eq 0 ]; then
+                UPSTREAM_MERGE_STATUS=up-to-date
+              else
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                if git merge --no-edit --no-ff "$UPSTREAM_REF"; then
+                  UPSTREAM_MERGE_STATUS=merged
+                elif [ -n "$(git ls-files -u)" ]; then
+                  git merge --abort
+                  UPSTREAM_MERGE_STATUS=conflict-skipped
+                  echo "::warning::LineageOS has $UPSTREAM_MISSING_COMMITS commits missing from Coconutat, but they conflict with the selected branch; building Coconutat unchanged."
+                else
+                  echo "::error::The LineageOS upstream merge failed without a resolvable merge conflict."
+                  git status --short
+                  exit 1
+                fi
+              fi
+            fi
+          else
+            echo "::warning::LineageOS has no $UPSTREAM_BRANCH branch; building Coconutat unchanged."
+          fi
+
+          KERNEL_BUILD_COMMIT=$(git rev-parse HEAD)
           echo "KERNEL_COMMIT=$KERNEL_COMMIT" >> "$GITHUB_ENV"
-          echo "commit=$KERNEL_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "KERNEL_BUILD_COMMIT=$KERNEL_BUILD_COMMIT" >> "$GITHUB_ENV"
+          echo "UPSTREAM_BRANCH=$UPSTREAM_BRANCH" >> "$GITHUB_ENV"
+          echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          echo "UPSTREAM_MISSING_COMMITS=$UPSTREAM_MISSING_COMMITS" >> "$GITHUB_ENV"
+          echo "UPSTREAM_MERGE_STATUS=$UPSTREAM_MERGE_STATUS" >> "$GITHUB_ENV"
+          echo "Coconutat commit: $KERNEL_COMMIT"
+          echo "LineageOS upstream: $UPSTREAM_BRANCH@$UPSTREAM_COMMIT ($UPSTREAM_MISSING_COMMITS commits missing; $UPSTREAM_MERGE_STATUS)"
+          echo "Build commit: $KERNEL_BUILD_COMMIT"
+          echo "commit=${KERNEL_COMMIT}-${UPSTREAM_COMMIT}-${UPSTREAM_MERGE_STATUS}" >> "$GITHUB_OUTPUT"
 
       - name: Download AOSP Clang r547379
         run: |
@@ -988,7 +1061,12 @@ jobs:
           cp "$KERNEL_DIR/out/.config" dist/config-${DEVICE}.txt
           cp "$KERNEL_DIR/build.log"   dist/build-${DEVICE}.log
           echo "KERNEL_COMMIT=$KERNEL_COMMIT" > dist/info-${DEVICE}.txt
+          echo "KERNEL_BUILD_COMMIT=$KERNEL_BUILD_COMMIT" >> dist/info-${DEVICE}.txt
           echo "KERNEL_RELEASE=$KREL" >> dist/info-${DEVICE}.txt
+          echo "LINEAGEOS_BRANCH=$UPSTREAM_BRANCH" >> dist/info-${DEVICE}.txt
+          echo "LINEAGEOS_COMMIT=$UPSTREAM_COMMIT" >> dist/info-${DEVICE}.txt
+          echo "LINEAGEOS_COMMITS_MISSING=$UPSTREAM_MISSING_COMMITS" >> dist/info-${DEVICE}.txt
+          echo "LINEAGEOS_MERGE_STATUS=$UPSTREAM_MERGE_STATUS" >> dist/info-${DEVICE}.txt
           echo "SUSFS_TREE_VERSION=$SUSFS_TREE_VERSION" >> dist/info-${DEVICE}.txt
           FINAL_SUSFS_VERSION=$(grep -m1 SUSFS_VERSION "$KERNEL_DIR/include/linux/susfs.h" | cut -d'"' -f2)
           [ -n "$FINAL_SUSFS_VERSION" ] \
@@ -1027,7 +1105,23 @@ jobs:
                   "repository": os.environ["KERNEL_REPO"],
                   "branch": os.environ["KERNEL_BRANCH"],
                   "commit": os.environ["KERNEL_COMMIT"],
+                  "built_commit": os.environ["KERNEL_BUILD_COMMIT"],
                   "release": os.environ["KREL"],
+                  "lineageos_upstream": {
+                      "repository": "LineageOS/android_kernel_xiaomi_sdm845",
+                      "branch": os.environ["UPSTREAM_BRANCH"],
+                      "commit": (
+                          os.environ["UPSTREAM_COMMIT"]
+                          if os.environ["UPSTREAM_COMMIT"] != "none"
+                          else None
+                      ),
+                      "missing_commits": (
+                          int(os.environ["UPSTREAM_MISSING_COMMITS"])
+                          if os.environ["UPSTREAM_MISSING_COMMITS"].isdigit()
+                          else None
+                      ),
+                      "merge_status": os.environ["UPSTREAM_MERGE_STATUS"],
+                  },
               },
               "root_solution": {
                   "name": "bakasu",
@@ -1196,6 +1290,11 @@ jobs:
       - name: Write release notes
         run: |
           source "$(ls dist/info-*.txt | head -1)"
+          if [ "$LINEAGEOS_COMMIT" = "none" ]; then
+            UPSTREAM_ROW="| LineageOS upstream | No \`${LINEAGEOS_BRANCH}\` branch available |"
+          else
+            UPSTREAM_ROW="| LineageOS upstream | \`${LINEAGEOS_BRANCH}\` @ [\`${LINEAGEOS_COMMIT}\`](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/commit/${LINEAGEOS_COMMIT}) — ${LINEAGEOS_MERGE_STATUS} (${LINEAGEOS_COMMITS_MISSING} commits missing from Coconutat) |"
+          fi
           # One "download" row per device zip that was actually produced
           DEVROWS=""
           for z in $(ls dist/*.zip | sort); do
@@ -1215,6 +1314,7 @@ jobs:
           | Root | BakaSU |
           | ROM | LineageOS ${LINEAGE_VERSION} (Android ${ANDROID_VERSION}) and /e/OS based on it |
           | Kernel | Coconutat SDM845 \`${KERNEL_BRANCH}\` @ [\`${KERNEL_COMMIT}\`](https://github.com/${KERNEL_REPO}/commit/${KERNEL_COMMIT}) |
+          ${UPSTREAM_ROW}
           | BakaSU manager | [\`${BAKASU_COMMIT}\`](https://github.com/Baka-SU/BakaSU/commit/${BAKASU_COMMIT}) (version code \`${BAKASU_VERSION_CODE}\`; arm64-v8a APK attached) |
           | BakaSU driver version code | \`${BAKASU_VERSION_CODE}\` (verified against the arm64-v8a manager APK) |
           | Kernel version | \`${KERNEL_RELEASE}\` |
