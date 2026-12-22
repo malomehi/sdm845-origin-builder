@@ -288,15 +288,27 @@ jobs:
           echo "Build commit: $KERNEL_BUILD_COMMIT"
           echo "commit=${KERNEL_COMMIT}-${UPSTREAM_COMMIT}-${UPSTREAM_MERGE_STATUS}" >> "$GITHUB_OUTPUT"
 
-      - name: Download AOSP Clang r547379
+      - name: Cache AOSP Clang r547379
+        id: clang-cache
+        uses: actions/cache@v6
+        with:
+          # Bump the version in this key when CLANG_URL changes.
+          path: ${{ runner.temp }}/clang-r547379
+          key: clang-${{ runner.os }}-${{ runner.arch }}-r547379-v1
+
+      - name: Set up AOSP Clang r547379
         run: |
-          mkdir -p "$HOME/clang"
-          curl -fL --retry 5 --retry-all-errors -o /tmp/clang.tar.gz "$CLANG_URL"
-          tar -C "$HOME/clang" -xzf /tmp/clang.tar.gz
-          echo "CLANG_ARCHIVE_SHA256=$(sha256sum /tmp/clang.tar.gz | cut -d' ' -f1)" >> "$GITHUB_ENV"
-          rm -f /tmp/clang.tar.gz
-          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
-          CLANG_VERSION=$("$HOME/clang/bin/clang" --version | head -n1)
+          CLANG_DIR="$RUNNER_TEMP/clang-r547379"
+          if [ ! -x "$CLANG_DIR/bin/clang" ] || [ ! -s "$CLANG_DIR/.archive.sha256" ]; then
+            mkdir -p "$CLANG_DIR"
+            curl -fL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/clang.tar.gz" "$CLANG_URL"
+            tar -C "$CLANG_DIR" -xzf "$RUNNER_TEMP/clang.tar.gz"
+            sha256sum "$RUNNER_TEMP/clang.tar.gz" | cut -d' ' -f1 > "$CLANG_DIR/.archive.sha256"
+            rm -f "$RUNNER_TEMP/clang.tar.gz"
+          fi
+          echo "CLANG_ARCHIVE_SHA256=$(cat "$CLANG_DIR/.archive.sha256")" >> "$GITHUB_ENV"
+          echo "$CLANG_DIR/bin" >> "$GITHUB_PATH"
+          CLANG_VERSION=$("$CLANG_DIR/bin/clang" --version | head -n1)
           echo "$CLANG_VERSION"
           echo "CLANG_VERSION=$CLANG_VERSION" >> "$GITHUB_ENV"
 
