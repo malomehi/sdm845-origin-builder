@@ -200,18 +200,24 @@ jobs:
         run: |
           echo "Disk before cleanup:"
           df -h /
-          sudo rm -rf /usr/share/dotnet &
-          dotnet_pid=$!
-          sudo rm -rf /usr/local/lib/android &
-          android_pid=$!
-          sudo rm -rf /opt/ghc &
-          ghc_pid=$!
-          sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          codeql_pid=$!
-          wait "$dotnet_pid" || true
-          wait "$android_pid" || true
-          wait "$ghc_pid" || true
-          wait "$codeql_pid" || true
+          AVAILABLE_GB=$(df -BG --output=avail / | awk 'NR == 2 {sub(/G$/, "", $1); print $1}')
+          if [[ "$AVAILABLE_GB" =~ ^[0-9]+$ ]] && (( AVAILABLE_GB < 40 )); then
+            echo "Only ${AVAILABLE_GB} GB available; removing unused toolchains."
+            sudo rm -rf /usr/share/dotnet &
+            dotnet_pid=$!
+            sudo rm -rf /usr/local/lib/android &
+            android_pid=$!
+            sudo rm -rf /opt/ghc &
+            ghc_pid=$!
+            sudo rm -rf /opt/hostedtoolcache/CodeQL &
+            codeql_pid=$!
+            wait "$dotnet_pid" || true
+            wait "$android_pid" || true
+            wait "$ghc_pid" || true
+            wait "$codeql_pid" || true
+          else
+            echo "Skipping cleanup; ${AVAILABLE_GB} GB available."
+          fi
           echo "Disk after cleanup:"
           df -h /
 
