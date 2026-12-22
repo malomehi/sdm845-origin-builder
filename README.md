@@ -109,7 +109,7 @@ sha256sum -c SHA256SUMS
 
 ### Getting a BakaSU build
 
-Run **Build Xiaomi SDM845 Kernels with BakaSU** from the Actions tab. Download the `sdm845-dipper-bakasu` artifact for the kernel zip, build config, `build-info-dipper.json` and checksums, or get those plus the matching `arm64-v8a` BakaSU manager APK from the `bakasu-los<lineage>` GitHub Release. The manifest records source commits, downloaded toolchain hash/version, selected SuSFS versions and config hash. The APK is built from the same BakaSU commit as the kernel. Back up `boot`, then flash the zip in recovery or with `adb sideload`. NoMount is built into the kernel, but BakaSU manager control of its driver has not been verified here.
+Run **Build Xiaomi SDM845 Kernels with BakaSU** from the Actions tab. Download the `sdm845-dipper-bakasu` artifact for the kernel zip, build config, `build-info-dipper.json` and checksums, or get those plus the matching `arm64-v8a` BakaSU manager APK from the `bakasu-los<lineage>` GitHub Release. The manifest records source commits, upstream merge status, downloaded toolchain hash/version, selected SuSFS versions and config hash. The APK is built from the same BakaSU commit as the kernel. Back up `boot`, then flash the zip in recovery or with `adb sideload`. NoMount is built into the kernel, but BakaSU manager control of its driver has not been verified here.
 
 > **Updating the ROM?** A LineageOS / /e/OS OTA update replaces the `boot` partition, so the custom kernel is removed. Flash the matching zip again after each ROM update.
 
@@ -154,6 +154,7 @@ check  ──►  build (dipper)  ──►  release
    - Picks the kernel branch: among the `lineage-<version>[-suffix]` branches of the Coconutat tree, the highest LineageOS version first, and for the same version the most recently updated branch. A branch is kept only if it contains SuSFS, its inline hooks and the shared SDM845 configs.
 2. **build** (currently `dipper` only)
    - Clones the selected Coconutat SDM845 kernel branch.
+   - Fetches the matching `lineage-<version>` branch from LineageOS and merges upstream commits missing from Coconutat when the histories share an ancestor and Git can merge them cleanly. If the branch or common history is unavailable, or changes conflict, it warns and builds the Coconutat branch unchanged; fetch failures stop the build. The manifest records both source commits and the merge outcome.
    - Downloads **AOSP Clang r547379**, the toolchain recommended by the kernel's author.
    - Restores/saves a `ccache` cache keyed by runner, toolchain, device, branch and kernel commit (5 GiB maximum); cache misses compile normally.
    - Installs BakaSU.
@@ -192,7 +193,7 @@ The secret scanner uses `.secrets.baseline` for reviewed findings. Investigate n
 
 | Input | Default | Description |
 |---|---|---|
-| `kernel_branch` | *(latest LineageOS with SuSFS)* | Force a branch of the Coconutat kernel tree (e.g. `lineage-22.2-ReSukiSU`) |
+| `kernel_branch` | *(latest LineageOS with SuSFS)* | Force a branch of the Coconutat kernel tree (e.g. `lineage-22.2-ReSukiSU`); its matching LineageOS upstream branch is merged when possible |
 | `susfs` | `tree` | Verifies and preserves Coconutat's integrated v2.4.0 port (including its 4.9 adaptations); `v2.4.0` updates it to the latest pinned JackA1ltman 4.9 port snapshot. Both report v2.4.0; the selected port commit is recorded in build metadata |
 | `kpm` | `false` | Enable `CONFIG_KPM` (experimental on 4.9 kernels) |
 | `publish` | `true` | Publish or replace the BakaSU GitHub Release |
