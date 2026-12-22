@@ -1,35 +1,19 @@
-name: Build Xiaomi SDM845 Kernels with BakaSU or OriginSU
+name: Build Xiaomi SDM845 Kernels with BakaSU
 
 # Based on Coconutat's SDM845 4.9 kernel (android_kernel_xiaomi_sdm845_lineageos_Exp),
 # whose current lineage-22.2-BakaSU branch already ships SuSFS v2.4.0 and the inline hooks.
 # The branch is picked automatically: the most recent LineageOS version whose branch contains SuSFS.
-# BakaSU is the default root solution; OriginSU remains available as an alternative.
 # Build and packaging follow Coconutat's build_kernel.sh / sync_anykernel3.sh exactly;
-# both root solutions receive the shared SuSFS and kernel-feature improvements below.
-#
-# OriginSU is discontinued: the project became KazeSU (https://github.com/KazeSU/KazeSU).
-# This builder is frozen on the last OriginSU release, v4.3.0, kept in the KazeSU repository
-# (tag v4.3.0, GitHub release "legacy-v4.3.0"). KazeSU v1.x does not build on this 4.9 tree (its
-# SELinux code needs the 5.10+ struct selinux_state; 4.9 has no struct selinux_state at all), so
-# OriginSU v4.3.0 remains available as an alternative. 4.9 is the newest kernel LineageOS ships for SDM845.
+# BakaSU receives the shared SuSFS and kernel-feature improvements below.
 # Manual runs only.
 
 on:
   workflow_dispatch:
     inputs:
-      originsu_ref:
-        description: "OriginSU tag to build (last OriginSU release: v4.3.0)"
-        required: false
-        default: "v4.3.0"
       kernel_branch:
         description: "Coconutat kernel branch (empty = latest LineageOS with SuSFS)"
         required: false
         default: ""
-      root:
-        description: "Root solution (OriginSU builds are uploaded as Actions artifacts)"
-        type: choice
-        options: [bakasu, originsu]
-        default: bakasu
       susfs:
         description: "Coconutat's integrated SuSFS port (tree) or the latest pinned 4.9 port snapshot (v2.4.0)"
         type: choice
@@ -40,7 +24,7 @@ on:
         type: boolean
         default: false
       publish:
-        description: "Publish or replace the BakaSU GitHub Release (OriginSU builds remain Actions artifacts)"
+        description: "Publish or replace the BakaSU GitHub Release"
         type: boolean
         default: true
 
@@ -76,16 +60,14 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.ver.outputs.tag }}
       branch: ${{ steps.branch.outputs.branch }}
       lineage: ${{ steps.branch.outputs.lineage }}
       android: ${{ steps.branch.outputs.android }}
-      build: ${{ steps.decide.outputs.build }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Validate BakaSU artifact token
-        if: inputs.root == 'bakasu' && inputs.publish
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.BAKASU_ACTIONS_TOKEN }}
         run: |
@@ -115,22 +97,6 @@ jobs:
           [ "$STATUS" = "302" ] \
             || { echo "::error::The token cannot download Baka-SU workflow artifacts (HTTP $STATUS)."; exit 1; }
           echo "BakaSU artifact token can download manager artifacts."
-
-      - name: Select OriginSU version
-        id: ver
-        if: inputs.root != 'bakasu'
-        run: |
-          TAG="${{ inputs.originsu_ref }}"
-          TAG="${TAG:-v4.3.0}"
-          # OriginSU tags only (v4.x). samakshkambxj/OriginSU now redirects to KazeSU/KazeSU,
-          # where KazeSU v1.x lives too: never pick its "latest" release.
-          case "$TAG" in
-            v4.*) ;;
-            *) echo "::error::$TAG is not an OriginSU tag (expected v4.x, e.g. v4.3.0)"; exit 1 ;;
-          esac
-
-          echo "OriginSU version: $TAG"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Pick the most recent LineageOS kernel branch with SuSFS
         id: branch
@@ -194,27 +160,12 @@ jobs:
           done
           echo "::error::No LineageOS branch with SuSFS found in $R"; exit 1
 
-      - name: Decide whether to build
-        id: decide
-        env:
-          TAG: ${{ steps.ver.outputs.tag }}
-          BRANCH: ${{ steps.branch.outputs.branch }}
-        run: |
-          if [ "${{ inputs.root }}" = "bakasu" ]; then
-            echo "Manual run (BakaSU on $BRANCH) -> build"
-            echo "build=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "Manual run (OriginSU $TAG on $BRANCH) -> build"
-          echo "build=true" >> "$GITHUB_OUTPUT"
-
   # ------------------------------------------------------------------
   # 2) Build — same steps as Coconutat's build_kernel.sh (option B = dipper)
-  #    and same AnyKernel3 packaging; only the root solution differs.
+  #    and same AnyKernel3 packaging.
   # ------------------------------------------------------------------
   build:
     needs: check
-    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -223,11 +174,9 @@ jobs:
         device: [dipper]
     env:
       DEVICE: ${{ matrix.device }}
-      ORIGINSU_TAG: ${{ needs.check.outputs.tag }}
       KERNEL_BRANCH: ${{ needs.check.outputs.branch }}
       LINEAGE_VERSION: ${{ needs.check.outputs.lineage }}
       ANDROID_VERSION: ${{ needs.check.outputs.android }}
-      ROOT: ${{ github.event_name == 'workflow_dispatch' && inputs.root || 'bakasu' }}
       KPM: ${{ github.event_name == 'workflow_dispatch' && inputs.kpm || 'false' }}
       SUSFS: ${{ github.event_name == 'workflow_dispatch' && inputs.susfs || 'tree' }}
       # Environment exported by build_kernel.sh
@@ -291,128 +240,20 @@ jobs:
             ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-${{ needs.check.outputs.branch }}-
             ccache-${{ runner.os }}-${{ runner.arch }}-clang-r547379-${{ matrix.device }}-
 
-      - name: Install the root solution (${{ env.ROOT }})
+      - name: Install BakaSU
         working-directory: ${{ env.KERNEL_DIR }}
         run: |
           # Same as Coconutat's sync_ksu.sh: start from a clean KernelSU folder
           rm -rf KernelSU drivers/kernelsu
 
-          if [ "$ROOT" = "bakasu" ]; then
-            # Install BakaSU as the root solution; shared kernel/SuSFS changes follow below.
-            curl -fLSs https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh | bash
-            [ -e drivers/kernelsu/Kconfig ] || { echo "::error::drivers/kernelsu missing after setup.sh"; exit 1; }
-            BAKASU_COMMIT=$(git -C KernelSU rev-parse HEAD)
-            echo "BAKASU_COMMIT=$BAKASU_COMMIT" >> "$GITHUB_ENV"
-            echo "BakaSU commit: $BAKASU_COMMIT"
-          else
-            # OriginSU (clone into ./KernelSU + drivers/kernelsu symlink)
-            # samakshkambxj/OriginSU now redirects to KazeSU/KazeSU, whose main branch is KazeSU:
-            # take setup.sh from the OriginSU tag itself and clone the KazeSU URL directly.
-            curl -fLSs --retry 3 "https://raw.githubusercontent.com/KazeSU/KazeSU/$ORIGINSU_TAG/kernel/setup.sh" \
-              | sed 's|^REPO_URL=.*|REPO_URL="https://github.com/KazeSU/KazeSU"|' \
-              | bash -s "$ORIGINSU_TAG"
-            [ -e drivers/kernelsu/Kconfig ] || { echo "::error::drivers/kernelsu missing after setup.sh"; exit 1; }
-            [ "$(git -C KernelSU describe --tags --exact-match 2>/dev/null)" = "$ORIGINSU_TAG" ] \
-              || { echo "::error::OriginSU is not at $ORIGINSU_TAG"; git -C KernelSU log -1 --oneline; exit 1; }
+          # Install BakaSU as the root solution; shared kernel/SuSFS changes follow below.
+          curl -fLSs https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh | bash
+          [ -e drivers/kernelsu/Kconfig ] || { echo "::error::drivers/kernelsu missing after setup.sh"; exit 1; }
+          BAKASU_COMMIT=$(git -C KernelSU rev-parse HEAD)
+          echo "BAKASU_COMMIT=$BAKASU_COMMIT" >> "$GITHUB_ENV"
+          echo "BakaSU commit: $BAKASU_COMMIT"
 
-            # --- 4.9 compatibility fixes, applied to OriginSU's sources only ---
-
-          # 1b) Non-GKI fix (older OriginSU versions): include preinit.h unconditionally
-          F=KernelSU/kernel/runtime/ksud_integration.c
-          if [ -f "$F" ] && grep -q 'ksu_preinit_release' "$F" && \
-             ! sed -n '1,/^#if defined(CONFIG_KSU_TRACEPOINT_HOOK)/p' "$F" | grep -q '^#include "preinit/preinit.h"'; then
-            sed -i '0,/^#if defined(CONFIG_KSU_TRACEPOINT_HOOK)/s//#include "preinit\/preinit.h" \/\/ fix non-GKI link\n&/' "$F"
-            echo "-> preinit.h included unconditionally in $F"
-          fi
-
-          # 1c) 4.9 fix: pr_*_ratelimited()/DEFINE_RATELIMIT_STATE need <linux/ratelimit.h>,
-          #     which printk.h does not include before 5.x kernels.
-          #     Without it: "use of undeclared identifier '_rs'" (e.g. policy/su_request.c).
-          grep -rlE '_ratelimited\(|DEFINE_RATELIMIT_STATE|__ratelimit\(' \
-               --include='*.c' --include='*.h' KernelSU/kernel | while read -r f; do
-            if ! grep -q 'linux/ratelimit.h' "$f"; then
-              sed -i '1i #include <linux/ratelimit.h> /* fix 4.9 */' "$f"
-              echo "-> linux/ratelimit.h added to $f"
-            fi
-          done
-
-          # 1d) 4.9 fix: <linux/sched/{signal,task,task_stack,mm,user}.h> only exist since 4.11.
-          #     On 4.9 everything they declare is still in <linux/sched.h>.
-          #     Without it: "fatal error: 'linux/sched/signal.h' file not found"
-          #     (e.g. infra/symbol_resolver.c). Only headers missing from the tree are rewritten.
-          grep -rhoE '#[[:space:]]*include[[:space:]]*<linux/sched/[a-z_]+\.h>' \
-               --include='*.c' --include='*.h' KernelSU/kernel \
-            | sed -E 's/.*<(linux\/sched\/[a-z_]+\.h)>/\1/' | sort -u | while read -r h; do
-            if [ ! -e "include/$h" ]; then
-              grep -rlE "#[[:space:]]*include[[:space:]]*<${h//\//\\/}>" --include='*.c' --include='*.h' KernelSU/kernel \
-                | while read -r f; do
-                sed -i -E "s|#([[:space:]]*)include([[:space:]]*)<${h}>|#\1include\2<linux/sched.h> /* fix 4.9: ${h} */|" "$f"
-                echo "-> <$h> replaced by <linux/sched.h> in $f"
-              done
-            fi
-          done
-
-          # 1e) 4.9 fix: helpers added after 4.9 that OriginSU calls. Its Kbuild uses
-          #     -Wno-implicit-function-declaration, so a missing helper only shows up at link
-          #     time ("ld.lld: undefined symbol: kvcalloc / kvmalloc_array / ktime_get_boottime_ns").
-          #     A header with fallbacks for the helpers missing from the tree is force-included
-          #     into every OriginSU object (nothing is defined if the tree already has it).
-          has() { grep -rqE "(static[[:space:]]+(__always_)?inline[^;]*[[:space:]*]$1[[:space:]]*\(|^#[[:space:]]*define[[:space:]]+$1\(|extern[^;]*[[:space:]*]$1[[:space:]]*\()" include/linux; }
-          COMPAT="$PWD/KernelSU/kernel/builder_compat_49.h"
-          {
-            echo '/* Generated by the sdm845 builder: fallbacks for helpers missing from this kernel */'
-            echo '#ifndef __BUILDER_COMPAT_49_H'
-            echo '#define __BUILDER_COMPAT_49_H'
-            echo '#if defined(__KERNEL__) && !defined(__ASSEMBLY__)'
-            echo '#include <linux/kernel.h>'
-            echo '#include <linux/types.h>'
-            echo '#include <linux/gfp.h>'
-            echo '#include <linux/mm.h>'
-            echo '#include <linux/slab.h>'
-            echo '#include <linux/vmalloc.h>'
-            echo '#include <linux/ktime.h>'
-            echo '#include <linux/timekeeping.h>'
-            if ! has kvmalloc; then
-              echo 'static inline void *kvmalloc(size_t size, gfp_t flags)'
-              echo '{ void *p = kmalloc(size, flags | __GFP_NOWARN | __GFP_NORETRY);'
-              echo '  return p ? p : __vmalloc(size, flags | __GFP_HIGHMEM, PAGE_KERNEL); }'
-              echo "-> fallback added: kvmalloc" >&2
-            fi
-            if ! has kvzalloc; then
-              echo 'static inline void *kvzalloc(size_t size, gfp_t flags) { return kvmalloc(size, flags | __GFP_ZERO); }'
-              echo "-> fallback added: kvzalloc" >&2
-            fi
-            if ! has kvmalloc_array; then
-              echo 'static inline void *kvmalloc_array(size_t n, size_t size, gfp_t flags)'
-              echo '{ if (size != 0 && n > SIZE_MAX / size) return NULL; return kvmalloc(n * size, flags); }'
-              echo "-> fallback added: kvmalloc_array" >&2
-            fi
-            if ! has kvcalloc; then
-              echo 'static inline void *kvcalloc(size_t n, size_t size, gfp_t flags) { return kvmalloc_array(n, size, flags | __GFP_ZERO); }'
-              echo "-> fallback added: kvcalloc" >&2
-            fi
-            if ! has kmemdup_nul; then
-              echo 'static inline char *kmemdup_nul(const char *s, size_t len, gfp_t gfp)'
-              echo '{ char *b; if (!s) return NULL; b = kmalloc(len + 1, gfp); if (b) { memcpy(b, s, len); b[len] = 0; } return b; }'
-              echo "-> fallback added: kmemdup_nul" >&2
-            fi
-            # ktime_get_*_ns() were named ktime_get_{boot,real,clocktai}_ns() before 5.3
-            for c in boottime:boot real:real clocktai:tai; do
-              if ! has "ktime_get_${c%%:*}_ns"; then
-                if has "ktime_get_${c#*:}_ns"; then
-                  echo "static inline u64 ktime_get_${c%%:*}_ns(void) { return ktime_get_${c#*:}_ns(); }"
-                  echo "-> fallback added: ktime_get_${c%%:*}_ns" >&2
-                fi
-              fi
-            done
-            echo '#endif'
-            echo '#endif'
-          } > "$COMPAT"
-          echo "ccflags-y += -include $COMPAT" >> KernelSU/kernel/Kbuild
-          echo "--- $COMPAT ---"; cat "$COMPAT"
-          fi
-
-          # The inline hooks are required for SuSFS with either root solution.
+          # The inline hooks are required for SuSFS with BakaSU.
           for p in "kernel/sys.c:ksu_handle_setresuid" "fs/exec.c:ksu_handle_execveat" \
                    "fs/open.c:ksu_handle_faccessat" "fs/read_write.c:ksu_handle_sys_read" \
                    "fs/stat.c:ksu_handle_stat" "kernel/reboot.c:ksu_handle_sys_reboot" \
@@ -687,44 +528,6 @@ jobs:
           fi
           echo "SuSFS now: $(grep -m1 SUSFS_VERSION include/linux/susfs.h)"
 
-          # OriginSU v4.3.0 predates SuSFS v2.4.0: wire its one new command, the sus_path uid
-          # filter (CMD_SUSFS_SET_SUS_PATH_UID_FILTER = apps allowed to see the hidden paths),
-          # and re-resolve those apps' uids whenever packages.list is rewritten (install/update),
-          # as the uid of a reinstalled app changes.
-          if [ "$ROOT" = "originsu" ] && grep -q 'CMD_SUSFS_SET_SUS_PATH_UID_FILTER' include/linux/susfs_def.h; then
-            python3 - <<'PY'
-          import re, sys
-          f = "KernelSU/kernel/supercall/dispatch.c"
-          s = open(f).read()
-          if "CMD_SUSFS_SET_SUS_PATH_UID_FILTER" not in s:
-              a = "        susfs_add_sus_path_loop(arg);\n        return 0;\n    }\n"
-              if s.count(a) != 1:
-                  sys.exit("::error::OriginSU dispatch.c: CMD_SUSFS_ADD_SUS_PATH_LOOP case not found")
-              s = s.replace(a, a + "    case CMD_SUSFS_SET_SUS_PATH_UID_FILTER: {\n"
-                                   "        susfs_set_sus_path_uid_filter(arg);\n"
-                                   "        return 0;\n    }\n")
-              open(f, "w").write(s)
-              print("-> OriginSU: CMD_SUSFS_SET_SUS_PATH_UID_FILTER wired")
-          f = "KernelSU/kernel/manager/throne_tracker.c"
-          s = open(f).read()
-          if "susfs_parse_sus_path_app_strings" not in s:
-              a = "    track_throne(TRACK_THRONE_FROM_RENAMEAT | TRACK_THRONE_FORCE_SYNCHRONOUS);\n"
-              if s.count(a) != 1:
-                  sys.exit("::error::OriginSU throne_tracker.c: packages.list rename hook not found")
-              s = s.replace(a, a + "#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n"
-                                   "    {\n"
-                                   "        extern void susfs_parse_sus_path_app_strings(void);\n"
-                                   "        susfs_parse_sus_path_app_strings();\n"
-                                   "    }\n"
-                                   "#endif\n")
-              open(f, "w").write(s)
-              print("-> OriginSU: sus_path uid filter refreshed on packages.list updates")
-          PY
-          fi
-          if [ "$ROOT" = "originsu" ]; then
-            sed -i 's/\$(KSU_COMMIT_SHA)-dirty/$(KSU_COMMIT_SHA)/' KernelSU/kernel/Kbuild 2>/dev/null || true
-          fi
-
       - name: Generate kernel config
         working-directory: ${{ env.KERNEL_DIR }}
         run: |
@@ -794,14 +597,6 @@ jobs:
           echo "NOMOUNT_REF=$NOMOUNT_SETUP_BRANCH" >> "$GITHUB_ENV"
           echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT" >> "$GITHUB_ENV"
           ./scripts/config --file out/.config -e NOMOUNT
-          if [ "$ROOT" = "originsu" ]; then
-            # OriginSU v4.3.0 requires NoMount driver API >= 22; v2.3.0 reports API 23.
-            NM_API="$(sed -n 's/^#define NOMOUNT_BASE_VERSION "\([0-9]*\)".*/\1/p' fs/nomount/nomount.h)"
-            echo "-- NoMount driver API: ${NM_API:-unknown}"
-            [ -n "$NM_API" ] && [ "$NM_API" -ge 22 ] \
-              || { echo "::error::NoMount API ${NM_API:-unknown} < 22: OriginSU v4.3.0 would refuse the driver"; exit 1; }
-          fi
-
           ########## 3) Droidspaces (ravindu644) ##########
           echo "== Droidspaces =="
           DROIDSPACES_XT_QTAGUID="https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/non-GKI/01.fix_kernel_panic_in_xt_qtaguid.patch"
@@ -1132,7 +927,7 @@ jobs:
           ccache --show-stats
 
           echo "--- KernelSU messages ---"
-          grep -E -- '-- (OriginSU|BakaSU|KernelSU|KPM|SUSFS|You )' build.log | sort -u || true
+          grep -E -- '-- (BakaSU|KernelSU|KPM|SUSFS|You )' build.log | sort -u || true
           echo "--- Contents of out/arch/arm64/boot ---"
           ls -la out/arch/arm64/boot/ 2>/dev/null || echo "(directory missing)"
 
@@ -1149,7 +944,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: build-log-${{ matrix.device }}-${{ env.ROOT }}
+          name: build-log-${{ matrix.device }}-bakasu
           path: |
             ${{ env.KERNEL_DIR }}/build.log
             ${{ env.KERNEL_DIR }}/out/.config
@@ -1178,8 +973,7 @@ jobs:
           esac
           sed -i -E '/^device\.name[0-9]+=/d' "$AK"
           sed -i -E "s/^do\.devicecheck=.*/&\ndevice.name1=${DEVICE}/" "$AK"
-          if [ "$ROOT" = "bakasu" ]; then NAME="BakaSU"; else NAME="OriginSU ${ORIGINSU_TAG}"; fi
-          sed -i -E "s|^kernel\.string=.*|kernel.string=Xiaomi ${MODEL} (${DEVICE}) LineageOS ${LINEAGE_VERSION} kernel with ${NAME} + SuSFS - based on the Coconutat SDM845 kernel|" "$AK"
+          sed -i -E "s|^kernel\.string=.*|kernel.string=Xiaomi ${MODEL} (${DEVICE}) LineageOS ${LINEAGE_VERSION} kernel with BakaSU + SuSFS - based on the Coconutat SDM845 kernel|" "$AK"
           # (no single quote allowed in kernel.string: it sits inside properties() { ' ... ' })
           [ "$(grep -c "'" "$AK")" = "$(grep -c "'" "$KERNEL_DIR/tools/AnyKernel3_sh/anykernel.sh")" ] \
             || { echo "::error::anykernel.sh quoting broken"; exit 1; }
@@ -1187,8 +981,7 @@ jobs:
           grep -q "^device.name1=${DEVICE}$" "$AK" || { echo "::error::anykernel.sh: device check not set"; exit 1; }
 
           KREL=$(cat "$KERNEL_DIR/out/include/config/kernel.release" 2>/dev/null)
-          if [ "$ROOT" = "bakasu" ]; then SU=BakaSU; else SU="OriginSU-${ORIGINSU_TAG}"; fi
-          ZIP="sdm845-${DEVICE}-LOS${LINEAGE_VERSION}-${SU}-susfs-$(date +%Y%m%d).zip"
+          ZIP="sdm845-${DEVICE}-LOS${LINEAGE_VERSION}-BakaSU-susfs-$(date +%Y%m%d).zip"
           (cd AnyKernel3 && zip -rq9 "../$ZIP" ./*)
           mkdir -p dist
           mv "$ZIP" dist/
@@ -1201,29 +994,19 @@ jobs:
           [ -n "$FINAL_SUSFS_VERSION" ] \
             || { echo "::error::Could not determine the final SuSFS version."; exit 1; }
           echo "SUSFS_VERSION=$FINAL_SUSFS_VERSION" >> dist/info-${DEVICE}.txt
-          if [ "$ROOT" = "bakasu" ]; then
-            BAKASU_VERSION_CODE=$(sed -nE 's/^-- BakaSU version code: ([0-9]+)$/\1/p' "$KERNEL_DIR/build.log" | tail -n 1)
-            [[ "$BAKASU_VERSION_CODE" =~ ^[0-9]+$ ]] \
-              || { echo "::error::Could not determine BakaSU driver version code from the kernel build log."; exit 1; }
-            echo "BAKASU_COMMIT=$BAKASU_COMMIT" >> dist/info-${DEVICE}.txt
-            echo "BAKASU_VERSION_CODE=$BAKASU_VERSION_CODE" >> dist/info-${DEVICE}.txt
-            ROOT_REPOSITORY=Baka-SU/BakaSU
-            ROOT_REF=main
-            ROOT_COMMIT=$BAKASU_COMMIT
-          else
-            ROOT_REPOSITORY=KazeSU/KazeSU
-            ROOT_REF=$ORIGINSU_TAG
-            ROOT_COMMIT=$(git -C "$KERNEL_DIR/KernelSU" rev-parse HEAD)
-            echo "ORIGINSU_TAG=$ORIGINSU_TAG" >> dist/info-${DEVICE}.txt
-          fi
-          echo "ROOT_REPOSITORY=$ROOT_REPOSITORY" >> dist/info-${DEVICE}.txt
-          echo "ROOT_REF=$ROOT_REF" >> dist/info-${DEVICE}.txt
-          echo "ROOT_COMMIT=$ROOT_COMMIT" >> dist/info-${DEVICE}.txt
+          BAKASU_VERSION_CODE=$(sed -nE 's/^-- BakaSU version code: ([0-9]+)$/\1/p' "$KERNEL_DIR/build.log" | tail -n 1)
+          [[ "$BAKASU_VERSION_CODE" =~ ^[0-9]+$ ]] \
+            || { echo "::error::Could not determine BakaSU driver version code from the kernel build log."; exit 1; }
+          echo "BAKASU_COMMIT=$BAKASU_COMMIT" >> dist/info-${DEVICE}.txt
+          echo "BAKASU_VERSION_CODE=$BAKASU_VERSION_CODE" >> dist/info-${DEVICE}.txt
+          echo "ROOT_REPOSITORY=Baka-SU/BakaSU" >> dist/info-${DEVICE}.txt
+          echo "ROOT_REF=main" >> dist/info-${DEVICE}.txt
+          echo "ROOT_COMMIT=$BAKASU_COMMIT" >> dist/info-${DEVICE}.txt
 
           CONFIG_SHA256=$(sha256sum "dist/config-${DEVICE}.txt" | cut -d' ' -f1)
           BUILD_TIME_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          export ROOT_REPOSITORY ROOT_REF ROOT_COMMIT FINAL_SUSFS_VERSION CONFIG_SHA256 BUILD_TIME_UTC KREL ANYKERNEL3_COMMIT
-          export ZIP BAKASU_VERSION_CODE
+          export BAKASU_COMMIT BAKASU_VERSION_CODE FINAL_SUSFS_VERSION CONFIG_SHA256 BUILD_TIME_UTC KREL ANYKERNEL3_COMMIT
+          export ZIP
           python3 - <<'PY'
           import json
           import os
@@ -1247,10 +1030,10 @@ jobs:
                   "release": os.environ["KREL"],
               },
               "root_solution": {
-                  "name": os.environ["ROOT"],
-                  "repository": os.environ["ROOT_REPOSITORY"],
-                  "ref": os.environ["ROOT_REF"],
-                  "commit": os.environ["ROOT_COMMIT"],
+                  "name": "bakasu",
+                  "repository": "Baka-SU/BakaSU",
+                  "ref": "main",
+                  "commit": os.environ["BAKASU_COMMIT"],
                   "bakasu_driver_version_code": (
                       int(os.environ["BAKASU_VERSION_CODE"])
                       if os.environ.get("BAKASU_VERSION_CODE")
@@ -1320,7 +1103,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: sdm845-${{ matrix.device }}-${{ env.ROOT }}
+          name: sdm845-${{ matrix.device }}-bakasu
           path: dist/*
 
   # ------------------------------------------------------------------
@@ -1329,8 +1112,7 @@ jobs:
   release:
     needs: [check, build]
     if: >-
-      needs.check.outputs.build == 'true' && needs.build.result == 'success' &&
-      inputs.publish && inputs.root == 'bakasu'
+      needs.build.result == 'success' && inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
