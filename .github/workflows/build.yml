@@ -1,7 +1,7 @@
 name: Build Xiaomi SDM845 Kernels with BakaSU
 
 # Based on Coconutat's SDM845 4.9 kernel (android_kernel_xiaomi_sdm845_lineageos_Exp),
-# whose current lineage-22.2-BakaSU branch already ships SuSFS v2.4.0 and the inline hooks.
+# whose current lineage-22.2-BakaSU branch already ships the integrated SuSFS 4.9 port and inline hooks.
 # The branch is picked automatically: the most recent LineageOS version whose branch contains SuSFS.
 # The matching LineageOS kernel branch is merged when it shares history and applies without conflicts.
 # Build and packaging follow Coconutat's build_kernel.sh / sync_anykernel3.sh exactly;
@@ -16,9 +16,9 @@ on:
         required: false
         default: ""
       susfs:
-        description: "Coconutat's integrated SuSFS port (tree) or the latest pinned 4.9 port snapshot (v2.4.0)"
+        description: "Coconutat's integrated SuSFS port (tree) or the pinned external 4.9 port snapshot (port)"
         type: choice
-        options: [tree, v2.4.0]
+        options: [tree, port]
         default: tree
       kpm:
         description: "Enable CONFIG_KPM (experimental on 4.9)"
@@ -46,10 +46,10 @@ env:
   # Toolchain used by Coconutat (see the kernel's README)
   CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/clang-r547379.tar.gz
   # SuSFS 4.9 port by JackA1ltman (NonGKI_Kernel_Build_2nd, Patches/Patch/susfs_patch_to_4.9.patch).
-  # BASE = the v2.4.0 port Coconutat integrated, with its documented 4.9 adaptations;
-  # PORT = the latest pinned commit in the 4.9 port repository (also v2.4.0).
+  # BASE = the 4.9 port snapshot Coconutat integrated from SDK, with its documented adaptations;
+  # PORT = the pinned target snapshot in the 4.9 port repository.
   SUSFS_PORT_REPO: JackA1ltman/NonGKI_Kernel_Build_2nd
-  SUSFS_BASE_REF: 935a98c0d11c02b5bd1db57d2832b66d641568b5
+  SUSFS_BASE_REF: 9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
   SUSFS_PORT_REF: 9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
   KBUILD_BUILD_USER: builder
   KBUILD_BUILD_HOST: github-actions
@@ -341,9 +341,9 @@ jobs:
           echo "Tree SuSFS: $TREE_SUSFS_VERSION"
           echo "SUSFS_TREE_VERSION=$TREE_SUSFS_VERSION" >> "$GITHUB_ENV"
 
-          # tree preserves Coconutat's integrated port; v2.4.0 selects the latest port commit.
+          # tree preserves Coconutat's integrated port; port selects the pinned external snapshot.
           SUSFS_TARGET_REF="$SUSFS_BASE_REF"
-          if [ "$SUSFS" = "v2.4.0" ]; then
+          if [ "$SUSFS" = "port" ]; then
             SUSFS_TARGET_REF="$SUSFS_PORT_REF"
           fi
           echo "SUSFS_TARGET_REF=$SUSFS_TARGET_REF" >> "$GITHUB_ENV"
@@ -589,9 +589,8 @@ jobs:
 
           PY
           python3 /tmp/susfs_update.py /tmp/susfs_base.patch /tmp/susfs_target.patch "$SUSFS"
-          if [ "$SUSFS" = "v2.4.0" ]; then
-            # Port bug: SUSFS_LOGI_RL/SUSFS_LOGE_RL are only defined when CONFIG_KSU_SUSFS_ENABLE_LOG
-            # is on (it is off here) -> "implicit declaration of function 'SUSFS_LOGI_RL'".
+          if [ "$SUSFS" = "port" ]; then
+            # Some port snapshots only define SUSFS_LOG*_RL when logging is enabled.
             if grep -q 'SUSFS_LOG[IE]_RL(' fs/susfs.c && ! grep -qE '^#define SUSFS_LOGI_RL\(fmt, \.\.\.\)[[:space:]]*$' fs/susfs.c; then
               sed -i -E '0,/^#define SUSFS_LOGE\(fmt, \.\.\.\)[[:space:]]*$/s//&\n#define SUSFS_LOGI_RL(fmt, ...)\n#define SUSFS_LOGE_RL(fmt, ...)/' fs/susfs.c
               grep -qE '^#define SUSFS_LOGI_RL\(fmt, \.\.\.\)[[:space:]]*$' fs/susfs.c \
@@ -635,12 +634,18 @@ jobs:
         run: |
           ########## 1) Baseband Guard (vc-teahouse) ##########
           echo "== Baseband Guard =="
-          BBG_SETUP_URI="https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh"
-          curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$BBG_SETUP_URI" | bash \
-            || { echo "::error::Baseband Guard setup failed"; exit 1; }
-          BBG_COMMIT=$(git -C Baseband-guard rev-parse HEAD)
+          if [ -f ./sync_baseband_guard.sh ]; then
+            bash ./sync_baseband_guard.sh
+            BBG_REPO_DIR=SDK/Baseband-guard
+          else
+            BBG_SETUP_URI="https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh"
+            curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$BBG_SETUP_URI" | bash \
+              || { echo "::error::Baseband Guard setup failed"; exit 1; }
+            BBG_REPO_DIR=Baseband-guard
+          fi
+          BBG_COMMIT=$(git -C "$BBG_REPO_DIR" rev-parse HEAD)
           echo "BBG_COMMIT=$BBG_COMMIT" >> "$GITHUB_ENV"
-          ./scripts/config --file out/.config -e BBG
+          grep -q '^CONFIG_BBG=y$' out/.config || ./scripts/config --file out/.config -e BBG
           sed -i 's|^REPO_LINK :=.*|REPO_LINK := https://github.com/vc-teahouse/Baseband-guard|' Baseband-guard/Makefile
 
           # Register baseband_guard as an LSM only when the kernel has the stacked-LSM list
@@ -662,14 +667,20 @@ jobs:
 
           ########## 2) NoMount (maxsteeel) ##########
           echo "== NoMount =="
-          NOMOUNT_SETUP_URI="https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh"
           NOMOUNT_SETUP_BRANCH="v2.3.0-720"
-          curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$NOMOUNT_SETUP_URI" | bash -s "$NOMOUNT_SETUP_BRANCH" \
-            || { echo "::error::NoMount setup failed"; exit 1; }
-          NOMOUNT_COMMIT=$(git -C NoMount rev-parse HEAD)
+          if [ -f ./sync_nomount.sh ]; then
+            bash ./sync_nomount.sh "$NOMOUNT_SETUP_BRANCH"
+            NOMOUNT_REPO_DIR=SDK/nomount
+          else
+            NOMOUNT_SETUP_URI="https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh"
+            curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$NOMOUNT_SETUP_URI" | bash -s "$NOMOUNT_SETUP_BRANCH" \
+              || { echo "::error::NoMount setup failed"; exit 1; }
+            NOMOUNT_REPO_DIR=NoMount
+          fi
+          NOMOUNT_COMMIT=$(git -C "$NOMOUNT_REPO_DIR" rev-parse HEAD)
           echo "NOMOUNT_REF=$NOMOUNT_SETUP_BRANCH" >> "$GITHUB_ENV"
           echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT" >> "$GITHUB_ENV"
-          ./scripts/config --file out/.config -e NOMOUNT
+          grep -q '^CONFIG_NOMOUNT=y$' out/.config || ./scripts/config --file out/.config -e NOMOUNT
           ########## 3) Droidspaces (ravindu644) ##########
           echo "== Droidspaces =="
           DROIDSPACES_XT_QTAGUID="https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/refs/heads/main/Documentation/resources/kernel-patches/non-GKI/01.fix_kernel_panic_in_xt_qtaguid.patch"
