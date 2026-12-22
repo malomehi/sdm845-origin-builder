@@ -612,6 +612,28 @@ jobs:
           fi
           echo "SuSFS now: $(grep -m1 SUSFS_VERSION include/linux/susfs.h)"
 
+      - name: Set up NoMount sources
+        working-directory: ${{ env.KERNEL_DIR }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # fs/Kconfig sources NoMount's Kconfig, so its files must exist before defconfig runs.
+          NOMOUNT_SETUP_BRANCH="v2.3.0-720"
+          if [ -f ./sync_nomount.sh ]; then
+            bash ./sync_nomount.sh "$NOMOUNT_SETUP_BRANCH"
+            NOMOUNT_REPO_DIR=SDK/nomount
+          else
+            NOMOUNT_SETUP_URI="https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh"
+            curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$NOMOUNT_SETUP_URI" | bash -s "$NOMOUNT_SETUP_BRANCH" \
+              || { echo "::error::NoMount setup failed"; exit 1; }
+            NOMOUNT_REPO_DIR=NoMount
+          fi
+          [ -f fs/nomount/Kconfig ] \
+            || { echo "::error::NoMount setup did not provide fs/nomount/Kconfig"; exit 1; }
+          NOMOUNT_COMMIT=$(git -C "$NOMOUNT_REPO_DIR" rev-parse HEAD)
+          echo "NOMOUNT_REF=$NOMOUNT_SETUP_BRANCH" >> "$GITHUB_ENV"
+          echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT" >> "$GITHUB_ENV"
+
       - name: Generate kernel config
         working-directory: ${{ env.KERNEL_DIR }}
         run: |
@@ -679,19 +701,6 @@ jobs:
 
           ########## 2) NoMount (maxsteeel) ##########
           echo "== NoMount =="
-          NOMOUNT_SETUP_BRANCH="v2.3.0-720"
-          if [ -f ./sync_nomount.sh ]; then
-            bash ./sync_nomount.sh "$NOMOUNT_SETUP_BRANCH"
-            NOMOUNT_REPO_DIR=SDK/nomount
-          else
-            NOMOUNT_SETUP_URI="https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh"
-            curl -LSs --fail --retry 3 -H "Authorization: Bearer $GITHUB_TOKEN" "$NOMOUNT_SETUP_URI" | bash -s "$NOMOUNT_SETUP_BRANCH" \
-              || { echo "::error::NoMount setup failed"; exit 1; }
-            NOMOUNT_REPO_DIR=NoMount
-          fi
-          NOMOUNT_COMMIT=$(git -C "$NOMOUNT_REPO_DIR" rev-parse HEAD)
-          echo "NOMOUNT_REF=$NOMOUNT_SETUP_BRANCH" >> "$GITHUB_ENV"
-          echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT" >> "$GITHUB_ENV"
           grep -q '^CONFIG_NOMOUNT=y$' out/.config || ./scripts/config --file out/.config -e NOMOUNT
           ########## 3) Droidspaces (ravindu644) ##########
           echo "== Droidspaces =="
